@@ -1,10 +1,15 @@
 # Changelog
 
-## 0.2.0 — build 10 — signing candidate
+## 0.2.0 — build 10 — macOS and Linux (2026-12-18)
 
-- Reserve a separate build for desktop signing after the immutable Linux
-  release. The helper behavior is unchanged. macOS requires Apple notarization
-  and Windows requires a timestamped Authenticode signature for each executable.
+- The signed and notarized macOS installer brings the Rust helper to Apple
+  silicon and Intel Macs running macOS 13 or later.
+- Linux setup and connection attempts now release their lock when the
+  operation finishes, even if another process inherited the file descriptor.
+- The extension can share connection status with Anon Dashboard when enabled.
+  Manage your VPN from the extension or the VPN app.
+- Windows installers are pending publisher signing. The optional tray preview
+  is separate from this release.
 
 ## 0.2.0 — build 9 — Linux x86-64 and ARM64 (2026-12-18)
 
