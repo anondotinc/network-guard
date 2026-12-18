@@ -6,6 +6,7 @@ import test from 'node:test';
 import { jsonBytes, sha256 } from '../release/lib.mjs';
 import { buildPlan, stageBuild, verifyNative } from './desktop-build.mjs';
 import { finalizeWindows } from './finalize-windows.mjs';
+import { signWindows } from './sign-windows.mjs';
 import { buildVersion } from './version.mjs';
 
 const prod = ['--channel', 'production'];
@@ -143,3 +144,48 @@ test('signing handoff refuses a mismatched publisher, altered build, stale hash 
     assert.throws(() => finalizeWindows(fixture, evidence), /intact production/);
   }
 });
+
+test('Windows signing preflight performs no signing and rejects an altered payload', t => {
+  const { folder } = windowsFixture(t);
+  const preflight = () => signWindows({ folder }, () => assert.fail('unexpected signing invocation'));
+  assert.equal(preflight().mode, 'preflight');
+  assert.deepEqual(Object.keys(preflight().hashes).sort(), [setup, helper]);
+  writeFileSync(join(folder, 'payload.json'), '{}');
+  assert.throws(preflight, /intact production/);
+});
+
+for (const cloud of [false, true]) {
+  test('Windows signing uses a single publisher, timestamps both files and checks trust ' + (cloud ? 'via Azure' : 'via certificate store'), t => {
+    const { folder, signed, out } = windowsFixture(t);
+    const tool = name => join(scratch(t), name);
+    const signtool = tool('signtool.exe');
+    const dlib = tool('Azure.CodeSigning.Dlib.dll');
+    const metadata = tool('metadata.json');
+    const thumbprint = 'A'.repeat(40);
+    for (const path of [signtool, dlib]) writeFileSync(path, '');
+    const args = { folder, out, signtool, 'signer-subject': 'Example', execute: true };
+    const refuse = () => assert.fail('unexpected signing invocation');
+    assert.throws(() => signWindows({ ...args, dlib, metadata, thumbprint }, refuse), /thumbprint/);
+    writeFileSync(metadata, JSON.stringify({ Endpoint: 'https://other.example' }));
+    assert.throws(() => signWindows({ ...args, dlib, metadata }, refuse), /match/);
+    writeFileSync(metadata, JSON.stringify({ Endpoint: 'https://eus.codesigning.azure.net', CodeSigningAccountName: 'test', CertificateProfileName: 'operator' }));
+    const checked = [];
+    const invoke = (tool, argv) => {
+      const file = argv.at(-1);
+      const name = basename(file);
+      if (tool === 'osslsigncode') { checked.push(name); return evidence(); }
+      assert.equal(tool, signtool);
+      if (argv[0] === 'sign') {
+        const provider = cloud ? ['/dlib', dlib, '/dmdf', metadata] : ['/s', 'My', '/sha1', thumbprint];
+        assert.deepEqual(argv, ['sign', '/fd', 'SHA256', '/tr', 'http://timestamp.acs.microsoft.com', '/td', 'SHA256', ...provider, file]);
+        assert.deepEqual(readFileSync(file), readFileSync(join(folder, name)));
+        writeFileSync(file, readFileSync(join(signed, name)));
+      } else assert.deepEqual(argv, ['verify', '/pa', '/all', '/tw', file]);
+    };
+    const config = { ...args, ...(cloud ? { dlib, metadata } : { thumbprint }) };
+    signWindows(config, invoke);
+    assert.deepEqual(checked.sort(), [setup, helper]);
+    assert.deepEqual(readFileSync(join(out, 'payload.json')), payload(readFileSync(join(signed, helper))));
+    assert.throws(() => signWindows(config, refuse), /new output/);
+  });
+}

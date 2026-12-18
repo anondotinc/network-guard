@@ -148,7 +148,48 @@ Cross-builds require the target MSVC linker and libraries. Add
 replace `--cross-arch <arch>` with `--verify-cross` to run the native checks.
 Keep the same channel and preview flags.
 
-### Authenticode handoff
+### Signing the release
+
+Run this on a trusted Windows release workstation from the reviewed production
+commit. Use the native build for the target CPU, the Windows SDK SignTool and
+an up-to-date `osslsigncode` with the public CA trust store configured. Check
+the two preflight hashes against the reviewed build before signing. CI runs
+only this offline preflight. No CI credentials or long-lived keys are needed.
+
+```powershell
+node scripts/build-windows.mjs --channel production
+# Use the exact staging directory printed by the build for $folder.
+node scripts/sign-windows.mjs --folder $folder
+```
+
+Set `$signtool` to the absolute SDK executable path and `$publisher` to the
+approved certificate common name. Choose a **new** output folder per build
+and architecture. Use exactly one of these commands.
+
+```powershell
+# Existing public code signing certificate in CurrentUser\My (hardware-backed keys supported).
+node scripts/sign-windows.mjs --execute --folder $folder --out $verified --signtool $signtool --signer-subject $publisher --thumbprint $thumbprint
+
+# Microsoft Artifact Signing with a Public Trust profile.
+node scripts/sign-windows.mjs --execute --folder $folder --out $verified --signtool $signtool --signer-subject $publisher --dlib $dlib --metadata $metadata
+```
+
+For Microsoft Artifact Signing, complete organization validation, assign the
+operator the Certificate Profile Signer role scoped to this profile and
+authenticate locally. Follow the [Microsoft SignTool integration](https://learn.microsoft.com/azure/trusted-signing/how-to-signing-integrations)
+to install the client, use an absolute path to the matching
+`Azure.CodeSigning.Dlib.dll` and supply an external JSON file with
+`Endpoint`, `CodeSigningAccountName` and `CertificateProfileName`. Keep credentials
+and profile configuration outside the checkout. The certificate thumbprint
+selects an existing certificate. Both paths use SHA-256 for the file and
+RFC 3161 timestamp.
+
+The command signs temporary copies, verifies each with SignTool and runs
+the same finalizer as the external handoff below. Only the verified output
+folder goes to `package-windows`. Keep the production inputs intact until
+publication. Check both install and uninstall on a clean target before release.
+
+### External Authenticode handoff
 
 Have the release signer sign and timestamp copies of both production
 executables. Leave the original staging folder intact. Put just the two
