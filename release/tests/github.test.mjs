@@ -8,10 +8,14 @@ import { assertCatalog, helperArtifactUrl, helperReleasePage } from '../catalog.
 import { artifactKey, checksumText, sha256 } from '../lib.mjs';
 import { fixtureCatalog, signedFixture, testArtifact } from './fixtures.mjs';
 
-function fixture() {
+function fixture(platform = 'macos') {
   const catalog = fixtureCatalog(); const release = catalog.releases[0]; const artifact = release.artifacts[0];
   release.product = 'network-helper'; release.channel = 'stable'; artifact.platform = 'macos'; artifact.minimumOs = 'macOS 13+'; artifact.filename = 'fixture.zip';
   artifact.signing = { kind: 'apple-developer-id', teamId: 'TESTTEAM00', identity: 'Developer ID Application: Test (TESTTEAM00)', notarized: true };
+  if (platform === 'linux') {
+    Object.assign(artifact, { platform, architecture: 'x86_64', minimumOs: 'Linux',
+      filename: 'fixture-linux-x86_64.tar.gz', signing: { kind: 'catalog-sha256' } });
+  }
   artifact.location = helperArtifactUrl(release, artifact.filename);
   const metadata = { tag_name: `v${release.version}-${release.buildId}`, immutable: true, draft: false, prerelease: false, assets: [{ name: artifact.filename, size: artifact.bytes, digest: `sha256:${artifact.sha256}`, browser_download_url: artifact.location }] };
   return { catalog, release, artifact, metadata };
@@ -66,11 +70,14 @@ test('corrupt GitHub download bytes cannot pass', async () => {
   await assert.rejects(createPublicArtifactVerifier(async (url) => url.startsWith('https://api.github.com/') ? Response.json(f.metadata) : new Response('corrupted'))(f.artifact.location, f.artifact), /hash\/size/);
 });
 
-test('new GitHub helper publication verifies its bytes but never uploads its binary to R2', async (t) => {
-  const f = fixture(); const signed = signedFixture(f.catalog);
+for (const platform of ['macos', 'linux']) test(`new GitHub ${platform} publication verifies bytes without uploading binaries to R2`, async (t) => {
+  const f = fixture(platform); const signed = signedFixture(f.catalog);
+  const plan = publishPlan({ ...signed, verified: [{ artifact: f.artifact, key: artifactKey(f.artifact, f.release) }] });
+  assert.match(plan.artifacts[0].operation, /no-r2-artifact-upload/);
+  assert.equal(plan.artifacts[0].publicVerification.redirects, 'one-github-asset-cdn-redirect-only');
   const root = await mkdtemp(join(tmpdir(), 'anon-github-publish-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const path = join(root, 'fixture.zip'); await writeFile(path, testArtifact);
+  const path = join(root, f.artifact.filename); await writeFile(path, testArtifact);
   const puts = []; const objects = new Map();
   const transport = {
     get: async () => null,

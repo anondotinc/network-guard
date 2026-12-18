@@ -9,7 +9,7 @@ const MAX_METADATA = 3 * 1024 * 1024;
 const hmac = (key, value) => createHmac('sha256', key).update(value).digest();
 const encode = (value) => encodeURIComponent(value).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
 const safeKey = (key) => typeof key === 'string' && /^[A-Za-z0-9._/-]+$/.test(key) && !key.split('/').some((x) => !x || x.includes('..'));
-const githubAsset = /^https:\/\/github\.com\/anondotinc\/network-guard\/releases\/download\/(v[A-Za-z0-9._-]{1,160})\/([A-Za-z0-9][A-Za-z0-9._-]{0,159}\.zip)$/;
+const githubAsset = /^https:\/\/github\.com\/anondotinc\/network-guard\/releases\/download\/(v[A-Za-z0-9._-]{1,160})\/([A-Za-z0-9][A-Za-z0-9._-]{0,159}\.(?:zip|tar\.gz))$/;
 const isGitHub = (location) => typeof location === 'string' && githubAsset.test(location) && !location.includes('..');
 
 /** Independently verify the exact public URL that users will receive; never send R2 credentials. */
