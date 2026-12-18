@@ -1,6 +1,15 @@
 # Changelog
 
-## 0.2.0 — build 9 — unpublished desktop candidate
+## 0.2.0 — build 10 — signing candidate
+
+- Reserve a separate build for desktop signing after the immutable Linux
+  release. The helper behavior is unchanged. macOS requires Apple notarization
+  and Windows requires a timestamped Authenticode signature for each executable.
+
+## 0.2.0 — build 9 — Linux x86-64 and ARM64 (2026-12-18)
+
+Only the Linux helper and setup archives shipped in this release. The following
+source changes also cover the Mac and Windows candidates.
 
 - Ship one Rust host implementation for macOS, Linux and Windows. Retire the
   Swift host executable. Keep the AppKit installer and its rollback history.
