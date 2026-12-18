@@ -4,22 +4,18 @@ A minimal, local bridge between the Anon wallet extension and your existing VPN
 app. The wallet can check the VPN's reported connection state and, with your
 separate consent, request a connection using your existing provider settings.
 
-**Published 0.2.0, build 9 · Linux x86-64 and ARM64**
+**Published 0.2.0, build 10 · macOS 13+ and 64-bit Linux**
 
-Choose the [Linux archive](https://github.com/anondotinc/network-guard/releases/tag/v0.2.0-9)
-for your processor, verify its SHA-256 and follow the [Linux instructions](docs/linux.md).
-The signed downloads catalog authenticates the archive hashes.
+Get the [installer and setup instructions](https://anon.inc/setup/network-guard)
+or open the [build 10 release](https://github.com/anondotinc/network-guard/releases/tag/v0.2.0-10).
+On macOS, use the signed and notarized universal installer for Apple silicon
+and Intel. On Linux, choose the x86-64 or ARM64 archive, verify its SHA-256
+against the signed catalog and follow the [Linux instructions](docs/linux.md).
 
-**Candidate 0.2.0, build 10 · macOS and Windows**
-
-The Rust host now handles native messaging and provider operations on all three
-platforms. On macOS the installer still uses AppKit. The optional tray app and
-host shim are separate previews. See the [build and test matrix](docs/testing.md).
-
-**Published 0.1.5, build 8 · Chrome on macOS 13+**
-
-The signed, notarized production installer is available from the
-[Network Guard setup page](https://anon.inc/setup/network-guard).
+The Rust host handles native messaging and provider operations. The macOS
+installer uses AppKit. Windows builds are available from source while public
+signing is pending. The optional tray app and host shim remain separate
+previews. See the [build and test matrix](docs/testing.md).
 
 The standalone helper stores no wallet keys or account data. It runs on
 demand, without an HTTP server, background daemon, telemetry or automatic
