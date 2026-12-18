@@ -127,3 +127,52 @@ fn held_lock_reports_busy() {
     let result = std::thread::spawn(move || installer.install(&payload, &helper)).join().unwrap();
     assert_eq!(result, Err(SetupError::InstallBusy));
 }
+
+#[test]
+fn repairs_a_missing_manifest_and_removes_owned_keys_even_if_the_file_is_gone() {
+    let sandbox = Sandbox::new("missing");
+    sandbox.profile("brave");
+    let (payload, helper) = sandbox.release("0.2.0", b"helper");
+    let i = &sandbox.installer;
+    i.install(&payload, &helper).unwrap();
+    fs::remove_file(i.manifest_path()).unwrap();
+    assert_eq!(i.check().unwrap(), State::NeedsRepair);
+    i.apply(Action::Repair, &payload, &helper).unwrap();
+    assert!(matches!(i.check().unwrap(), State::Installed { .. }));
+    fs::remove_file(i.manifest_path()).unwrap();
+    i.uninstall().unwrap();
+    assert_eq!(sandbox.key("brave"), None);
+    assert!(!i.root.exists());
+}
+
+#[test]
+fn missing_key_never_allows_replacing_or_removing_a_foreign_manifest() {
+    let sandbox = Sandbox::new("orphan");
+    sandbox.profile("chrome");
+    let (payload, helper) = sandbox.release("0.2.0", b"helper");
+    let i = &sandbox.installer;
+    i.install(&payload, &helper).unwrap();
+    i.delete_key(&BROWSERS[0]).unwrap();
+    fs::write(i.manifest_path(), b"foreign").unwrap();
+    assert_eq!(i.apply(Action::Repair, &payload, &helper), Err(SetupError::RegistrationConflict));
+    assert_eq!(i.uninstall(), Err(SetupError::RegistrationConflict));
+    assert_eq!(fs::read(i.manifest_path()).unwrap(), b"foreign");
+}
+
+#[test]
+fn upgrade_repoints_all_registered_browsers_and_blocks_downgrades() {
+    let sandbox = Sandbox::new("update");
+    sandbox.profile("chrome");
+    sandbox.profile("edge");
+    let (old, old_source) = sandbox.release("0.9.0", b"old");
+    let (new, new_source) = sandbox.release("0.10.0", b"new");
+    let i = &sandbox.installer;
+    i.install(&old, &old_source).unwrap();
+    i.apply(Action::Update, &new, &new_source).unwrap();
+    assert_eq!(i.install(&old, &old_source), Err(SetupError::NewerInstalled));
+    assert_eq!(i.check().unwrap(), State::Installed { version: new.version.clone(), browsers: vec!["chrome", "edge"] });
+    let manifest: Value = serde_json::from_slice(&fs::read(i.manifest_path()).unwrap()).unwrap();
+    assert_eq!(manifest["path"], json!(i.executable(&new)));
+    i.uninstall().unwrap();
+    assert!(!i.root.exists());
+}

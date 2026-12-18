@@ -128,6 +128,8 @@ fn foreign_registration_is_never_replaced_or_removed() {
     fs::DirBuilder::new().recursive(true).mode(0o700).create(path.parent().unwrap()).unwrap();
     let foreign = b"{\"name\":\"other\"}";
     fs::write(&path, foreign).unwrap();
+    // Exercise manifest ownership even on desktops with a group-writable umask.
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     let (payload, helper) = sandbox.release("0.2.0", b"helper");
     assert_eq!(sandbox.installer.install(&payload, &helper), Err(SetupError::RegistrationConflict));
     assert_eq!(sandbox.installer.check(), Err(SetupError::RegistrationConflict));
@@ -205,6 +207,7 @@ fn unrecognized_receipt_fails_closed() {
     sandbox.profile("chrome");
     fs::DirBuilder::new().recursive(true).mode(0o700).create(&sandbox.installer.root).unwrap();
     fs::write(sandbox.installer.receipt_path(), b"{\"owner\":\"someone-else\"}").unwrap();
+    fs::set_permissions(sandbox.installer.receipt_path(), fs::Permissions::from_mode(0o600)).unwrap();
     let (payload, helper) = sandbox.release("0.2.0", b"helper");
     assert_eq!(sandbox.installer.install(&payload, &helper), Err(SetupError::OwnershipConflict));
     assert_eq!(sandbox.installer.check(), Err(SetupError::OwnershipConflict));
@@ -218,4 +221,30 @@ fn held_lock_reports_busy() {
     let _held = lock::exclusive(&sandbox.installer.lock_directory, &name, (), ()).unwrap();
     let (payload, helper) = sandbox.release("0.2.0", b"helper");
     assert_eq!(sandbox.installer.install(&payload, &helper), Err(SetupError::InstallBusy));
+}
+
+#[test]
+fn updates_without_downgrades_and_repairs_a_missing_registration() {
+    let sandbox = Sandbox::new("update");
+    sandbox.profile("chrome");
+    let (old, old_source) = sandbox.release("0.9.0", b"old");
+    let (new, new_source) = sandbox.release("0.10.0", b"new");
+    let i = &sandbox.installer;
+    assert_eq!(i.apply(Action::Update, &old, &old_source), Err(SetupError::NotInstalled));
+    assert!(!i.root.exists());
+    i.install(&old, &old_source).unwrap();
+    let before = registration(&sandbox, "chrome");
+    assert_eq!(i.apply(Action::Repair, &new, &new_source), Err(SetupError::UpdateRequired));
+    assert_eq!(registration(&sandbox, "chrome"), before);
+    i.apply(Action::Update, &new, &new_source).unwrap();
+    let updated = registration(&sandbox, "chrome");
+    assert_eq!(updated["path"], json!(i.executable(&new)));
+    assert_eq!(i.install(&old, &old_source), Err(SetupError::NewerInstalled));
+    assert_eq!(registration(&sandbox, "chrome"), updated);
+    fs::remove_file(i.registration(browser_by_id("chrome"))).unwrap();
+    assert_eq!(i.check().unwrap(), State::NeedsRepair);
+    i.apply(Action::Repair, &new, &new_source).unwrap();
+    assert_eq!(registration(&sandbox, "chrome"), updated);
+    i.uninstall().unwrap();
+    assert!(!i.root.exists());
 }

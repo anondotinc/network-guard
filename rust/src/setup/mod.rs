@@ -17,6 +17,9 @@ pub enum SetupError {
     OwnershipConflict,
     InstallBusy,
     NoBrowser,
+    NotInstalled,
+    NewerInstalled,
+    UpdateRequired,
     IoFailure,
 }
 
@@ -32,6 +35,9 @@ impl SetupError {
             Self::OwnershipConflict => "Existing files are not recognized as this installer's files. They were not removed.",
             Self::InstallBusy => "Another setup operation is running. Try again when it finishes.",
             Self::NoBrowser => "No Chrome, Chromium, Brave or Edge profile was found. Open the browser once, then run install again.",
+            Self::NotInstalled => "Network Guard is not installed. Run install first.",
+            Self::NewerInstalled => "A newer Network Guard is registered. Run setup from the newer release.",
+            Self::UpdateRequired => "This folder contains a newer release. Choose update to install it.",
             Self::IoFailure => "Setup could not finish. Check your home folder permissions, then retry.",
         }
     }
@@ -64,9 +70,22 @@ pub struct Payload {
     pub sha256: String,
 }
 
-fn is_version(value: &str) -> bool {
-    let parts: Vec<&str> = value.split('.').collect();
-    value.len() <= 32 && parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+/// Same numeric version shape as scripts/version.mjs. E.g. 0.10.0 follows 0.9.0.
+fn version(value: &str) -> Option<[u16; 3]> {
+    let mut parts = value.split('.');
+    let mut result = [0; 3];
+    for field in &mut result {
+        let part = parts.next()?;
+        if part.len() > 3 || (part.len() > 1 && part.starts_with('0')) || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        *field = part.parse().ok()?;
+    }
+    parts.next().is_none().then_some(result)
+}
+
+pub fn update_available(installed: &str) -> bool {
+    matches!((version(installed), version(build_info::VERSION)), (Some(old), Some(new)) if new > old)
 }
 
 fn is_digest(value: &str) -> bool {
@@ -89,11 +108,15 @@ impl Payload {
     pub fn load(directory: &Path) -> Result<Self> {
         let path = directory.join("payload.json");
         let bytes = read_regular(&path, 4096).map_err(|_| SetupError::InvalidPayload)?;
-        Self::from_json(&serde_json::from_slice(&bytes).map_err(|_| SetupError::InvalidPayload)?)
+        let payload = Self::from_json(&serde_json::from_slice(&bytes).map_err(|_| SetupError::InvalidPayload)?)?;
+        if payload.version != build_info::VERSION {
+            return Err(SetupError::InvalidPayload);
+        }
+        Ok(payload)
     }
 
     pub(super) fn validate(&self) -> Result<()> {
-        if !is_version(&self.version) || !is_digest(&self.sha256) {
+        if version(&self.version).is_none() || !is_digest(&self.sha256) {
             return Err(SetupError::InvalidPayload);
         }
         if self.channel != build_info::CHANNEL {
@@ -121,6 +144,13 @@ pub const HELPER: &str = "anon-network-helper";
 pub const HELPER: &str = "anon-network-helper.exe";
 pub(super) const MAX_VERSIONS: usize = 128;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Install,
+    Update,
+    Repair,
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct Receipt {
     pub(super) versions: Vec<Payload>,
@@ -128,6 +158,22 @@ pub(super) struct Receipt {
 }
 
 impl Receipt {
+    /// Run under the setup lock before writing any files. Never let stale
+    /// release folders silently repoint registrations to an older version.
+    fn check_action(&self, action: Action, payload: &Payload) -> Result<()> {
+        let Some(latest) = self.versions.iter().filter_map(|p| version(&p.version)).max() else {
+            return if action == Action::Install { Ok(()) } else { Err(SetupError::NotInstalled) };
+        };
+        let incoming = version(&payload.version).ok_or(SetupError::InvalidPayload)?;
+        if incoming < latest {
+            return Err(SetupError::NewerInstalled);
+        }
+        if action == Action::Repair && incoming > latest {
+            return Err(SetupError::UpdateRequired);
+        }
+        Ok(())
+    }
+
     pub(super) fn to_json(&self) -> Value {
         json!({
             "schemaVersion": 1,
@@ -182,6 +228,12 @@ pub enum State {
     NeedsRepair,
 }
 
+impl Installer {
+    pub fn install(&self, payload: &Payload, bundled: &Path) -> Result<Vec<&'static str>> {
+        self.apply(Action::Install, payload, bundled)
+    }
+}
+
 pub(super) fn digest(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -204,3 +256,37 @@ pub use linux::{Installer, BROWSERS};
 mod windows;
 #[cfg(windows)]
 pub use windows::{Installer, BROWSERS};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions_use_numeric_release_order() {
+        assert!(version("0.10.1") > version("0.9.999"));
+        assert!(version("1.0.0") > version("0.999.999"));
+        for bad in ["01.2.3", "1.2.", "1.+1.0", "1.2.0.4", "1.2.3-preview", "1000.0.0"] {
+            assert!(version(bad).is_none());
+        }
+    }
+
+    #[test]
+    fn repair_and_update_require_an_installation_and_cannot_downgrade() {
+        let release = |v: &str| Payload { version: v.to_owned(), channel: build_info::CHANNEL.into(), sha256: digest(v.as_bytes()) };
+        let mut receipt = Receipt { versions: vec![], browsers: vec![] };
+        let old = release("0.9.1");
+        let new = release("0.10.0");
+        assert_eq!(receipt.check_action(Action::Install, &old), Ok(()));
+        for action in [Action::Repair, Action::Update] {
+            assert_eq!(receipt.check_action(action, &old), Err(SetupError::NotInstalled));
+        }
+        receipt.versions.push(old.clone());
+        assert_eq!(receipt.check_action(Action::Repair, &old), Ok(()));
+        assert_eq!(receipt.check_action(Action::Repair, &new), Err(SetupError::UpdateRequired));
+        assert_eq!(receipt.check_action(Action::Update, &new), Ok(()));
+        receipt.versions.insert(0, new);
+        for action in [Action::Install, Action::Repair, Action::Update] {
+            assert_eq!(receipt.check_action(action, &old), Err(SetupError::NewerInstalled));
+        }
+    }
+}

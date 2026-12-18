@@ -217,7 +217,7 @@ impl Installer {
 
     /// Installs the bundled helper and registers it with every browser that has
     /// a profile. Returns the browsers now registered.
-    pub fn install(&self, payload: &Payload, bundled: &Path) -> Result<Vec<&'static str>> {
+    pub fn apply(&self, action: Action, payload: &Payload, bundled: &Path) -> Result<Vec<&'static str>> {
         payload.validate()?;
         let bytes = read_regular(bundled, 64 << 20).map_err(|_| SetupError::InvalidPayload)?;
         if digest(&bytes) != payload.sha256 {
@@ -233,6 +233,7 @@ impl Installer {
         }
         self.with_lock(|| {
             let mut receipt = self.receipt()?.unwrap_or(Receipt { versions: Vec::new(), browsers: Vec::new() });
+            receipt.check_action(action, payload)?;
             for browser in &BROWSERS {
                 self.registered(browser, Some(&receipt))?;
             }
