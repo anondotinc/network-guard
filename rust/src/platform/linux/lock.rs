@@ -29,9 +29,21 @@ pub fn runtime_dir() -> Result<String> {
     Err(HelperError::ProviderUnavailable)
 }
 
+#[derive(Debug)]
+pub struct Held(File);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        // SAFETY: this descriptor is still open. A concurrent fork can hold
+        // a duplicate until exec, so closing our file alone can leave a
+        // completed setup or connection attempt looking busy.
+        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
 /// Opens `<directory>/<name>` without following links and takes an exclusive
 /// non-blocking lock. A held lock is `busy`.
-pub fn exclusive<E: Copy>(directory: &str, name: &str, busy: E, unavailable: E) -> std::result::Result<File, E> {
+pub fn exclusive<E: Copy>(directory: &str, name: &str, busy: E, unavailable: E) -> std::result::Result<Held, E> {
     let path = CString::new(format!("{directory}/{name}")).map_err(|_| unavailable)?;
     // SAFETY: valid C string; the descriptor is owned by the File below.
     let fd = unsafe { libc::open(path.as_ptr(), libc::O_CREAT | libc::O_RDWR | libc::O_NOFOLLOW | libc::O_CLOEXEC, 0o600 as libc::c_uint) };
@@ -49,15 +61,40 @@ pub fn exclusive<E: Copy>(directory: &str, name: &str, busy: E, unavailable: E) 
             && libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0
     };
     if ok {
-        Ok(file)
+        Ok(Held(file))
     } else {
         Err(busy)
     }
 }
 
-/// The router's connection lock. Released when the file closes.
+/// The router's connection lock. Released when the guard drops.
 pub fn connection() -> Result<Option<crate::router::LockGuard>> {
     let directory = runtime_dir()?;
     exclusive(&directory, "inc.anon.network_helper.connect.lock", HelperError::ControlBusy, HelperError::ProviderUnavailable)
         .map(|file| Some(Box::new(file) as crate::router::LockGuard))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::DirBuilderExt;
+
+    #[test]
+    fn releasing_a_guard_does_not_wait_for_inherited_descriptors() {
+        let dir = std::env::temp_dir().join(format!("guard-linux-lock-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let acquire = || exclusive(dir.to_str().unwrap(), "test.lock", "busy", "unavailable");
+        let first = acquire().unwrap();
+        // A duplicate shares the same open file description, as after fork.
+        let inherited = first.0.try_clone().unwrap();
+        assert_eq!(acquire().unwrap_err(), "busy");
+        drop(first);
+        let second = acquire().unwrap();
+        drop(inherited);
+        assert_eq!(acquire().unwrap_err(), "busy");
+        drop(second);
+        fs::remove_file(dir.join("test.lock")).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
 }
