@@ -1,5 +1,5 @@
-//! Anon Network Guard for Linux and Windows. The wire protocol and security
-//! rules match the Swift helper exactly; `conformance/` is the shared contract.
+//! Anon Network Guard for macOS, Linux and Windows. The wire protocol is
+//! shared with the original Swift helper through the `conformance/` fixtures.
 pub mod build_info;
 pub mod error;
 pub mod frames;

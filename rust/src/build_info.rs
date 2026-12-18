@@ -39,7 +39,6 @@ pub const ARCH: &str = if cfg!(target_arch = "aarch64") { "arm64" } else { "x86_
 
 /// Per-platform capabilities reported by describe v8 and used as the v6 gate.
 /// Keep in step with `conformance/README.md` and `PlatformCapabilities` in Swift.
-/// The macOS row exists so the shared fixtures also run on a developer's Mac.
 pub fn capabilities(provider: Provider) -> &'static [&'static str] {
     match (PLATFORM, provider) {
         (_, Provider::Mullvad | Provider::Ivpn) => &["read-status", "connect-selected"],
