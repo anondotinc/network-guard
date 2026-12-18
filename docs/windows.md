@@ -1,6 +1,6 @@
 # Network Guard on Windows
 
-The Windows helper is the same Rust port as [Linux](linux.md), in [`rust/`](../rust),
+The Windows helper shares the Rust core in [`rust/`](../rust) with [Linux](linux.md)
 and passes the same [conformance fixtures](../conformance/README.md). This page
 covers what differs on Windows.
 
@@ -91,32 +91,81 @@ anywhere else is another installation's, and is never replaced or removed.
 Setup refuses reparse points below `%LOCALAPPDATA%`. The setup lock and the
 connection lock are named mutexes in the session's `Local\` namespace.
 
-Double-clicking `anon-network-guard-setup.exe` runs install and waits for Enter.
-There is no Apps & Features entry yet: remove Network Guard with
-`anon-network-guard-setup.exe uninstall` from the release folder. A signed
-installer that also adds that entry is a follow-up.
+## Install, repair and update
+
+Extract the whole verified ZIP and open each supported browser once.
+Double-click `anon-network-guard-setup.exe` to view the installed version and
+browsers. Choose **Install or update**, **Repair this version** or **Uninstall**.
+Press Enter to close without making changes. Menu removal requires typing
+`REMOVE` to confirm. Setup runs offline under the current user and makes no
+Apps & Features entry. Keep the release folder for future maintenance.
+
+Open Network Guard in Anon extension settings to allow local access and
+verify the connection. Setup leaves browser permissions and VPN settings
+unchanged. PowerShell also supports these individual commands.
+
+| Command from the extracted folder | Effect |
+| --- | --- |
+| `.\anon-network-guard-setup.exe check` | List installed browsers and compare with the extracted version. |
+| `.\anon-network-guard-setup.exe install` | Set up the helper for this user. |
+| `.\anon-network-guard-setup.exe repair` | Restore registrations or add another browser from the same release. |
+| `.\anon-network-guard-setup.exe update` | Update an existing install from a newly extracted release. Older releases are refused. |
+| `.\anon-network-guard-setup.exe uninstall` | Remove this channel for this user. |
 
 ## Build and release
 
-```sh
-cd rust && cargo test --locked && cd ..
-node scripts/build-windows.mjs --channel production   # on Windows
-node release/cli.mjs package-windows --folder dist\windows\production\anon-network-guard-<version>-windows-<arch> ^
-  --version <version> --build-id <build> --out <new dir>
+On Windows, use Node 22, Rust stable and the matching x86_64 or arm64 MSVC
+toolchain. Start in the repository root in PowerShell.
+
+```powershell
+Push-Location rust
+cargo test --locked
+cargo test --locked --features development
+Pop-Location
+node scripts/build-windows.mjs --channel production
+$version = node --input-type=module -e "import {buildVersion as v} from './scripts/version.mjs'; console.log(v.version)"
+$build = node --input-type=module -e "import {buildVersion as v} from './scripts/version.mjs'; console.log(v.build)"
+$arch = node -p "process.arch === 'x64' ? 'x86_64' : 'arm64'"
+$folder = "dist/windows/production/anon-network-guard-$version-windows-$arch"
+node release/cli.mjs package-windows --folder $folder --version $version --build-id $build --out dist/windows/package
 ```
 
-`build-windows.mjs` builds both executables, stages the release folder and
-exercises the built host over real pipes, including `--parent-window`. With
-`NETWORK_GUARD_SETUP_SMOKE=1` (set in CI only) it also installs, checks and
-uninstalls for the current user. The Rust installer tests use a scratch HKCU key
-and a temporary folder.
+The build checks both executables and native messaging through real pipes
+including `--parent-window`. The Rust tests use temporary folders and scratch
+HKCU keys. An explicit `NETWORK_GUARD_SETUP_SMOKE=1` on clean GitHub Actions
+runners additionally exercises browser registration, repair, update and removal.
+The default package is a local test ZIP.
 
-Stable packages need both executables signed and timestamped beforehand.
-`package-windows --channel stable --signer-subject <CN>` verifies both with
-`osslsigncode` against that publisher and never signs anything itself. The
-catalog records `signing: {kind: "authenticode", subject, timestamped: true}`.
-SmartScreen reputation builds per publisher, so sign every release with the same
-identity; since 2024 an EV certificate no longer skips that warm-up.
+Use `--channel development` for the unpacked extension. Add `--with-device`
+to stage a separate tray and host preview under `dist/device/windows` and
+check its version, origin and manifest. The clean CI smoke also exercises
+headless startup, bridge and shutdown. Setup registers the helper directly.
+The preview stays out of the ZIP and browser registration.
+
+Cross-builds require the target MSVC linker and libraries. Add
+`--cross-arch arm64` or `--cross-arch x86_64` for static staging under
+`dist/cross`. Transfer that tree into the same checkout on the target and
+replace `--cross-arch <arch>` with `--verify-cross` to run the native checks.
+Keep the same channel and preview flags.
+
+### Authenticode handoff
+
+Have the release signer sign and timestamp copies of both production
+executables. Leave the original staging folder intact. Put just the two
+signed files under their original names in a separate folder. Signing changes
+the helper hash, so use the following step on a machine with `osslsigncode`.
+Supply the approved certificate common name as `$publisher` and the signed
+folder as `$signed`. The output directory must be new.
+
+```powershell
+node scripts/finalize-windows.mjs --folder $folder --signed $signed --signer-subject $publisher --out dist/windows/verified
+```
+
+This step compares both binaries with the original build, verifies the
+publisher and timestamp, then writes a new `payload.json` for the signed
+helper. Use the new folder for stable packaging in the
+[release guide](../release/README.md). Stable packaging verifies both
+signatures again and requires signed release metadata.
 
 CI builds and tests on `windows-2025` (x86_64) and `windows-11-arm` (arm64).
 No provider is installed or contacted in CI. Live checks against each VPN app

@@ -1,24 +1,25 @@
 //! The native-messaging host Chrome launches. No daemon, no network, no
 //! telemetry: it answers at most 128 frames on stdin and exits.
-use network_guard::{build_info, frames, manifest, origin};
+use network_guard::{build_info, frames, manifest, origin, wire};
 use std::io::Write;
 use std::process::ExitCode;
 
-#[cfg(any(target_os = "linux", windows))]
 fn respond(payload: &[u8]) -> Vec<u8> {
     #[cfg(target_os = "linux")]
     use network_guard::platform::linux::{adapters::Live, lock};
+    #[cfg(target_os = "macos")]
+    use network_guard::platform::macos::{adapters::Live, lock};
     #[cfg(windows)]
     use network_guard::platform::windows::{adapters::Live, lock};
     use network_guard::router::Router;
+    // Reject ambiguous requests before the router can select an operation.
+    if !wire::has_unique_keys(payload) {
+        let invalid = wire::failure(1, None, network_guard::error::HelperError::InvalidRequest);
+        return serde_json::to_vec(&invalid).expect("invalid request envelope encodes");
+    }
     let live = Live::new();
     Router { adapters: &live, legacy_control: &live, control_enabled: build_info::SUPPORTS_CONNECTION_CONTROL, lock: lock::connection }
         .respond(payload)
-}
-
-#[cfg(not(any(target_os = "linux", windows)))]
-fn respond(_: &[u8]) -> Vec<u8> {
-    unimplemented!("macOS ships the Swift helper")
 }
 
 fn fail(message: &str, code: u8) -> ExitCode {
@@ -70,4 +71,23 @@ fn main() -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::respond;
+    use network_guard::error::HelperError;
+    use network_guard::{status, wire};
+
+    #[test]
+    fn repeated_fields_never_select_an_action_or_claim_a_connection() {
+        let id = "01234567-89ab-4def-8123-456789abcdef";
+        for duplicate in [r#""v":4"#, r#""method":"capabilities""#, r#""\u006dethod":"capabilities""#, r#""id":"different""#] {
+            let request = format!(r#"{{{duplicate},"v":1,"id":"{id}","method":"capabilities"}}"#);
+            let response = respond(request.as_bytes());
+            assert_eq!(response, br#"{"error":"invalidRequest","ok":false,"v":1}"#);
+        }
+        assert!(!wire::has_unique_keys(br#"{"provider":"one","provider":"two"}"#));
+        assert_eq!(status::mullvad(br#"{"state":"disconnected","state":"connected"}"#), Err(HelperError::UnrecognizedStatus));
+    }
 }

@@ -7,7 +7,7 @@ history, with its macOS, Linux and Windows findings).
 
 - **`anon-guard`** is the app. Only one copy runs per user. It shows a tray
   icon, can start at login, and serves a per-user socket. In **bridge mode** it
-  answers wallet requests v1–v8 by running the installed helper the way Chrome
+  answers wallet requests v1–v8 by running the Rust helper the way Chrome
   does: one process per request, the same framing, the same origin argument.
   It relays the helper's reply bytes unchanged.
 - **`anon-guard-host`** is the Chrome native-messaging host, inside the app
@@ -22,27 +22,21 @@ The wire contract is [CONTRACTS.md, "Device Guard v9"](../CONTRACTS.md#device-gu
 ## How a request flows
 
 ```
-Chrome ──stdio──▶ anon-guard-host ──socket──▶ anon-guard ──stdio──▶ installed helper
-          (v9 answered here;                  (bridge: 5 s read      (Swift on macOS,
-           malformed ones too)                 cache, ids swapped)    Rust elsewhere)
+Chrome ──stdio──▶ anon-guard-host ──socket──▶ anon-guard ──stdio──▶ Rust helper
+          (v9 answered here,                  (bridge with a 5 s
+           malformed ones too)                 read cache)
 ```
 
 - **Malformed requests** are rejected by the helper's version router before
   any provider is reached. The shim answers them with the router's envelope,
   in every app state. The crate reuses the helper crate's router, so these
-  replies are byte-identical to the Swift helper's. The
-  `malformed_replies_match_the_compiled_helper_byte_for_byte` test checks this
-  against a compiled helper.
-- **Bytes only the helper can read.** The crate's parser (serde_json) is
-  stricter than the Swift helper's (Foundation). Foundation also reads a
-  byte-order mark, UTF-16 and UTF-32, trailing commas and lone surrogates,
-  and keeps the first of repeated keys where serde_json keeps the last. Bytes
-  that are not strict JSON, or that repeat a top-level key, are therefore the
-  installed helper's to answer. While the app runs, the shim relays them and
-  the helper's reply comes back unchanged. They are never v9 and never served
-  from the cache. While the app can't be reached, the shim answers by its own
-  reading, for example `invalidRequest` for a byte-order mark. The
-  `helperResponse` cases in `conformance/shim.json` pin where the two differ.
+  replies follow the same wire contract. The conformance test exercises
+  the compiled helper in both channels.
+- **Ambiguous requests.** A non-UTF-8 message, malformed JSON or repeated
+  top-level field cannot select an app action or enter the cache. The shim
+  may forward the original bytes for compatibility with older installations.
+  The 0.2.0 Rust host rejects those bytes before choosing a provider. The
+  offline router uses inert probes solely to predict error envelopes.
 - **A hung app.** A running app answers the socket hello at once. One that is
   alive but silent for 2 s (stopped, deadlocked, in a debugger) counts as not
   running: `appStatus` says so within about 2 s, other requests get
@@ -51,12 +45,13 @@ Chrome ──stdio──▶ anon-guard-host ──socket──▶ anon-guard ─
   the app hangs mid-request on a long-lived port, that one request waits; the
   next ones get a fresh connection and the 2 s bound. `anon-guard status`
   reports `appUnresponsive` (exit 4) instead of `appNotRunning` (exit 3).
-- **Finding the helper.** The bridge reads the helper installer's receipt
-  (`installation.json`) in its root. On macOS that root is
-  `~/Library/Application Support/Anon/NetworkHelper/<channel>`. The version
-  comes from `bridge.json` in the app's support directory, or else the newest.
-  The helper file must be a regular file owned by the user and not writable
-  by others. If none is usable, well-formed requests get `providerUnavailable`.
+- **Finding the helper.** The universal macOS app includes a separately
+  signed Rust helper under `Contents/MacOS`. A missing payload, a symlink,
+  non-executable file, unexpected owner or group/world write permissions
+  stop the request. The bundle never searches for an alternate helper.
+  Standalone builds on other platforms use the channel's Setup receipt
+  (`installation.json`). A `bridge.json` selection can pin an installed
+  version. A missing or unusable helper returns `providerUnavailable`.
 - **The read cache.** Status, probe, describe and capabilities replies with
   `ok:true`, the request's id and the request's `v` are kept for 5 s from
   when the helper ran, measured on both the monotonic and the wall clock so
@@ -83,6 +78,12 @@ takes the `/tmp` name first can stop the app from starting, but can never
 answer for it. macOS login items (`SMAppService`) ignore `HOME`. The
 development tooling never registers one outside the account's real home.
 
+Windows uses the per-user pipe name for discovery. The listener sets a
+protected, single-user DACL and owner from the process token. Both endpoints
+verify the peer process SID before exchanging the hello. Clients also check
+pipe ownership and bound the connect, hello and request waits. Native CI must
+run the Windows-specific tests on both architectures.
+
 ## Starting the app (`openApp`)
 
 - **macOS.** If the agent login item is enabled, is this bundle's, and the shim
@@ -107,10 +108,10 @@ if it goes away during the wait, it is started then.
 
 ```sh
 cd device
-cargo test --features development      # unit, shim fixtures, real binaries in a temp home
-cargo test                             # production channel
-NETWORK_GUARD_SWIFT_HELPER="$PWD/../dist/development/Anon Network Guard Setup.app/Contents/Resources/anon-network-helper" \
-  cargo test --features development --test conformance   # byte parity with the Swift helper (malformed requests only)
+cargo test --locked --features development      # unit, shim fixtures, real binaries in a temp home
+cargo test --locked                    # production channel
+NETWORK_GUARD_RUST_HELPER="$PWD/../dist/development/Anon Network Guard Setup.app/Contents/Resources/anon-network-helper" \
+  cargo test --locked --features development --test conformance   # compiled Rust helper (malformed requests only)
 node ../scripts/build-device.mjs --channel development   # universal (arm64 + x86_64) macOS 13+ bundle, signed ad hoc unless SIGN_IDENTITY is set
 ```
 
@@ -127,7 +128,5 @@ the installed host from Chromium with a key-pinned test extension.
 
 - Notarization and the quarantined-download case are still untested (they need
   a notarytool profile).
-- Windows named pipe: set an explicit DACL for the current user and check the
-  client's SID. On macOS and Linux both ends of the socket already check the peer UID.
 - Linux stock GNOME has no tray watcher. There the app runs without an icon.
 - Linux builds need an old glibc base to run on older distributions.

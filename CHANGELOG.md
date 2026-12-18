@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.0 — build 9 — unpublished desktop candidate
+
+- Ship one Rust host implementation for macOS, Linux and Windows. Retire the
+  Swift host executable. Keep the AppKit installer and its rollback history.
+- Reject ambiguous top-level JSON fields before sending a provider command.
+  Retain v1–8 compatibility for canonical messages and separate dev/store identities.
+- Embed a separately signed Rust host in the universal macOS menu bar app.
+  Device installs no longer need another Setup installation on macOS.
+- Support explicit repair and update for the Linux and Windows packages.
+  Verify Windows payload hashes after signing. Restrict Windows tray IPC
+  to the owning user. Keep the optional tray builds separate from Setup.
+- In the companion extension, Dashboard status sharing is opt-in and read-only.
+  There is no new native request, web server, browser permission or auto-updater.
+
 ## 0.1.5 — build 8 — signing candidate (2026-10-21)
 
 - Add the Device Guard app (`device/`, promoted from the M0 spike) with bridge

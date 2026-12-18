@@ -8,7 +8,7 @@ unrelated wallet, SDK, website, or vendor code.
 Reviewed extraction scope:
 
 - Swift package manifest.
-- `Sources/AnonNetworkHelper/main.swift`.
+- The original Swift host entry point, retired in 0.2.0.
 - `NetworkHelperCore`: framing, enrollment, protocol, bounded Mullvad execution,
   connection controls, provider registry, IVPN adapter, NordVPN adapter.
 - Corresponding XCTest files, using synthetic subprocesses/fake adapters.
@@ -68,3 +68,14 @@ routing. Missing/ambiguous profiles and unsupported app versions fail closed.
 Synthetic fixtures cover all normalized states and failures; live connected-state
 acceptance and signed distribution remain separate gates. See the
 [local investigation](proton-macos-control-investigation.md).
+
+
+## Rust desktop candidate
+
+The native host and optional tray app have separate dependency graphs in
+[`rust/Cargo.lock`](../rust/Cargo.lock) and [`device/Cargo.lock`](../device/Cargo.lock).
+Use locked builds. The macOS bindings include core-foundation, core-foundation-sys
+and security-framework-sys. Windows tray identity checks also use widestring.
+Review the full transitive licenses and include all required notices before
+publishing binaries for each target. The original Swift extraction review above
+does not cover these dependencies.

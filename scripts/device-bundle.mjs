@@ -93,7 +93,7 @@ export function layout(id) {
   return {
     directories: new Set(['', 'Contents', 'Contents/MacOS', 'Contents/Resources', 'Contents/Library',
       'Contents/Library/LaunchAgents', 'Contents/_CodeSignature']),
-    files: new Set(['Contents/Info.plist', 'Contents/MacOS/anon-guard', 'Contents/MacOS/anon-guard-host',
+    files: new Set(['Contents/Info.plist', 'Contents/MacOS/anon-guard', 'Contents/MacOS/anon-guard-host', 'Contents/MacOS/anon-network-helper',
       'Contents/Resources/AnonNetworkGuard.icns', 'Contents/Resources/LICENSE', 'Contents/Resources/BrandAssets-LICENSE',
       `Contents/Library/LaunchAgents/${id.agentPlist}`, 'Contents/_CodeSignature/CodeResources', 'Contents/CodeResources']),
   };

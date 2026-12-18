@@ -7,7 +7,7 @@ use serde_json::Value;
 /// `mullvad status --json`. Warnings before the JSON, future shapes and unknown
 /// states fail closed.
 pub fn mullvad(output: &[u8]) -> Result<&'static str> {
-    if output.len() > 65536 {
+    if output.len() > 65536 || !crate::wire::has_unique_keys(output) {
         return Err(HelperError::UnrecognizedStatus);
     }
     match serde_json::from_slice::<Value>(output) {

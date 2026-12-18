@@ -1,9 +1,46 @@
 //! Request parsing that reproduces the Swift helper's Foundation behaviour
 //! exactly, so the conformance fixtures hold on every platform.
 use crate::error::HelperError;
+use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde_json::{Map, Value};
+use std::collections::HashSet;
 
 pub type Object = Map<String, Value>;
+
+/// The native host must never choose between different readings of a method,
+/// version, provider, state or ID. Foundation keeps the first duplicate, serde_json
+/// the last. Detect duplicates in the original bytes before normalizing them.
+/// All accepted request schemas are flat, so nested objects are never actions.
+pub fn has_unique_keys(payload: &[u8]) -> bool {
+    serde_json::from_slice::<UniqueKeys>(payload).is_ok()
+}
+
+struct UniqueKeys;
+
+impl<'de> Deserialize<'de> for UniqueKeys {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(UniqueKeys)
+    }
+}
+
+impl<'de> Visitor<'de> for UniqueKeys {
+    type Value = Self;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("an object with unique keys")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self, A::Error> {
+        let mut keys = HashSet::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if !keys.insert(key) {
+                return Err(serde::de::Error::custom("duplicate field"));
+            }
+            map.next_value::<IgnoredAny>()?;
+        }
+        Ok(Self)
+    }
+}
 
 /// `JSONSerialization.jsonObject(with:) as? [String: Any]`.
 pub fn object(payload: &[u8]) -> Option<Object> {

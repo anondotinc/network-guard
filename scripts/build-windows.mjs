@@ -1,148 +1,99 @@
 #!/usr/bin/env node
-// Builds the Windows helper and setup program for one channel (static C
-// runtime), stages the folder release/cli.mjs package-windows expects, and
-// exercises the built host over real pipes. With NETWORK_GUARD_SETUP_SMOKE=1
-// (set in CI, never by default) it also installs, checks and uninstalls for the
-// current user, which writes HKCU registration keys. No VPN provider is contacted.
+// Windows releases use MSVC with the static C runtime. Native setup writes
+// only on an explicitly opted-in, clean GitHub Actions runner.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmdirSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { buildPlan, describe, must, run, stageBuild, verifyNative, verifyTray } from './desktop-build.mjs';
 import { buildVersion } from './version.mjs';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-const args = process.argv.slice(2);
-if (args.length !== 2 || args[0] !== '--channel' || !['development', 'production'].includes(args[1])) {
-  throw new Error('Usage: node scripts/build-windows.mjs --channel development|production');
-}
-if (process.platform !== 'win32') throw new Error('Build the Windows helper on Windows (CI runs windows-2025 and windows-11-arm).');
-const channel = args[1];
-const arch = { x64: 'x86_64', arm64: 'arm64' }[process.arch];
-assert.ok(arch, `Unsupported build architecture: ${process.arch}`);
-const target = `${arch === 'arm64' ? 'aarch64' : 'x86_64'}-pc-windows-msvc`;
-const targetDir = process.env.CARGO_TARGET_DIR ?? path.join(root, 'rust', 'target');
-
-function run(command, argv, options = {}) {
-  const result = spawnSync(command, argv, { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', ...options });
-  if (result.error) throw result.error;
-  return result;
-}
-function must(command, argv, options) {
-  const result = run(command, argv, options);
-  assert.equal(result.status, 0, `${command} ${argv.join(' ')} failed:\n${result.stderr}`);
-  return result.stdout;
+const plan = buildPlan('windows', process.argv.slice(2));
+const { channel, arch, host, origin } = plan;
+const { sha256 } = stageBuild(plan, readme());
+if (!plan.cross) {
+  verifyNative(plan);
+  if (process.env.NETWORK_GUARD_SETUP_SMOKE === '1') smokeSetup();
+  console.log('Windows native wire checks passed.');
 }
 
-// Cargo reads .cargo/config.toml from the working directory, not the manifest's,
-// so run it in rust/ for that folder's static C runtime flags.
-must('cargo', ['build', '--release', '--locked', '--target', target, '--manifest-path', path.join(root, 'rust', 'Cargo.toml'), ...(channel === 'development' ? ['--features', 'development'] : [])], { cwd: path.join(root, 'rust'), stdio: ['ignore', 'inherit', 'inherit'] });
-const built = path.join(targetDir, target, 'release');
-const folder = path.join(root, 'dist', 'windows', channel, `anon-network-guard-${buildVersion.version}-windows-${arch}${channel === 'development' ? '-development' : ''}`);
-rmSync(folder, { recursive: true, force: true });
-mkdirSync(folder, { recursive: true });
-for (const name of ['anon-network-helper.exe', 'anon-network-guard-setup.exe']) copyFileSync(path.join(built, name), path.join(folder, name));
-const helper = path.join(folder, 'anon-network-helper.exe');
-const helperBytes = readFileSync(helper);
-assert.ok(!/vcruntime\d+\.dll/i.test(helperBytes.toString('latin1')), 'the C runtime must be linked statically');
-const sha256 = createHash('sha256').update(helperBytes).digest('hex');
-writeFileSync(path.join(folder, 'payload.json'), `${JSON.stringify({ schemaVersion: 1, version: buildVersion.version, channel, sha256 }, null, 2)}\n`);
-writeFileSync(path.join(folder, 'LICENSE.txt'), readFileSync(path.join(root, 'LICENSE'), 'utf8').replace(/\r?\n/g, '\r\n'));
-writeFileSync(path.join(folder, 'README.txt'), readme().replace(/\r?\n/g, '\r\n'));
-
-// --- Wire checks through the built host ----------------------------------------------------
-const origins = { development: 'chrome-extension://foghepoakbdbpbjknofnhbhpiehpmdac/', production: 'chrome-extension://gnkbgepgknkbhnnbaihklcfkjhbclajk/' };
-const other = channel === 'development' ? origins.production : origins.development;
-const id = '00000000-0000-4000-8000-000000000001';
-const frame = (object) => {
-  const data = Buffer.from(JSON.stringify(object));
-  const header = Buffer.alloc(4); header.writeUInt32LE(data.length);
-  return Buffer.concat([header, data]);
-};
-function exchange(binary, requests, extra = []) {
-  const result = spawnSync(binary, [origins[channel], ...extra], { input: Buffer.concat(requests.map(frame)), timeout: 10000 });
-  if (result.error) throw result.error;
-  const replies = [];
-  for (let offset = 0; offset < result.stdout.length;) {
-    const bytes = result.stdout.readUInt32LE(offset); offset += 4;
-    assert.ok(bytes > 0 && bytes <= 4096);
-    replies.push(JSON.parse(result.stdout.subarray(offset, offset + bytes).toString())); offset += bytes;
-  }
-  return { status: result.status, stderr: result.stderr.toString(), replies };
-}
-assert.ok(must(helper, ['--version']).startsWith(`${buildVersion.version} (${buildVersion.build}) ${channel} windows/${arch}`));
-// Chrome on Windows appends --parent-window=<handle>; it must be accepted.
-const wire = exchange(helper, [{ v: 8, id, method: 'describe' }, { v: 4, id, method: 'describe' }, { v: 3, id, method: 'probe', provider: 'mullvad' }], ['--parent-window=0']);
-assert.equal(wire.status, 0, wire.stderr);
-assert.deepEqual(wire.replies[0], { v: 8, id, ok: true, helper: { version: buildVersion.version, build: buildVersion.build, channel, platform: 'windows', arch, protocols: [1, 2, 3, 4, 5, 8], providers: { ivpn: ['read-status', 'connect-selected'], mullvad: ['read-status', 'connect-selected'], nordvpn: ['open-app'], protonvpn: ['open-app'] } } });
-assert.equal(wire.replies[1].helper.channel, channel);
-// No provider is installed on CI runners: probe must fail closed, not crash.
-assert.equal(wire.replies[2].ok, true);
-assert.equal(wire.replies[2].availability.available, false);
-const rejected = spawnSync(helper, [other], { input: Buffer.alloc(0), timeout: 10000 });
-assert.equal(rejected.status, 64); assert.equal(rejected.stdout.length, 0);
-assert.equal(spawnSync(helper, [origins[channel], '--not-parent-window'], { timeout: 10000 }).status, 64);
-const oversized = spawnSync(helper, [origins[channel]], { input: Buffer.from([0x01, 0x10, 0, 0]), timeout: 10000 });
-assert.equal(oversized.status, 65);
-
-// --- Setup for the current user (CI only) ----------------------------------------------------
-if (process.env.NETWORK_GUARD_SETUP_SMOKE === '1') {
-  const host = channel === 'development' ? 'inc.anon.network_helper.dev' : 'inc.anon.network_helper';
+function smokeSetup() {
+  assert.ok(process.env.GITHUB_ACTIONS === 'true' && process.env.CI === 'true', 'Windows registration smoke requires a clean CI runner');
   const local = process.env.LOCALAPPDATA;
-  const chromeProfile = path.join(local, 'Google', 'Chrome', 'User Data');
-  const createdProfile = !existsSync(chromeProfile);
-  mkdirSync(chromeProfile, { recursive: true });
-  const setup = (command) => run(path.join(folder, 'anon-network-guard-setup.exe'), [command]);
+  const root = path.join(local, 'Anon', 'NetworkGuard', channel);
+  const manifestPath = path.join(root, 'hosts', host + '.json');
+  const setup = command => must(plan.setup, [command]);
   const registered = () => run('reg', ['query', `HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\${host}`, '/ve']);
+  assert.ok(!existsSync(root), 'An existing install must be preserved');
+  assert.ok(!existsSync(path.join(local, 'Anon', 'DeviceGuard', channel)), 'An existing tray profile must be preserved');
+  assert.match(setup('check'), /not installed/);
+  assert.notEqual(registered().status, 0);
+  // Record only test-created directories. Never recursively remove a browser
+  // vendor's folder, even on an otherwise empty runner.
+  const created = [];
+  let profile = local;
   try {
-    const install = setup('install');
-    assert.equal(install.status, 0, install.stdout + install.stderr);
+    for (const part of ['Google', 'Chrome', 'User Data']) {
+      profile = path.join(profile, part);
+      if (existsSync(profile)) continue;
+      mkdirSync(profile);
+      created.unshift(profile);
+    }
+    assert.match(setup('install'), /Installed Network Guard/);
     const value = registered();
     assert.equal(value.status, 0, 'Chrome registration exists');
-    const manifestPath = path.join(local, 'Anon', 'NetworkGuard', channel, 'hosts', `${host}.json`);
-    assert.ok(value.stdout.includes(manifestPath), value.stdout);
+    assert.ok(value.stdout.includes(manifestPath));
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-    assert.deepEqual(manifest.allowed_origins, [origins[channel]]);
-    assert.equal(exchange(manifest.path, [{ v: 8, id, method: 'describe' }]).replies[0].ok, true, 'the registered helper answers');
-    assert.match(setup('check').stdout, /is installed for/);
-    const uninstall = setup('uninstall');
-    assert.equal(uninstall.status, 0, uninstall.stdout + uninstall.stderr);
+    assert.deepEqual(manifest.allowed_origins, [origin]);
+    assert.equal(manifest.path, path.join(root, 'versions', buildVersion.version + '-' + sha256, 'anon-network-helper.exe'));
+    describe(plan, manifest.path);
+    assert.match(setup('check'), /is installed for/);
+    unlinkSync(manifestPath);
+    assert.match(setup('check'), /needs repair/);
+    assert.match(setup('repair'), /Repaired/);
+    assert.match(setup('update'), /Updated/);
+    assert.deepEqual(JSON.parse(readFileSync(manifestPath, 'utf8')), manifest);
+    if (plan.shim) verifyTray(plan, { ...process.env, ANON_GUARD_NO_TRAY: '1' });
+    setup('uninstall');
     assert.notEqual(registered().status, 0, 'registration removed');
-    assert.ok(!existsSync(path.join(local, 'Anon', 'NetworkGuard', channel)));
+    assert.ok(!existsSync(root));
+    console.log('Windows install, check, repair, update and uninstall passed.');
   } finally {
-    if (createdProfile) rmSync(path.join(local, 'Google'), { recursive: true, force: true });
+    for (const dir of created) {
+      try { rmdirSync(dir); } catch (error) {
+        if (!['ENOENT', 'ENOTEMPTY'].includes(error.code)) throw error;
+      }
+    }
   }
 }
-console.log(`Staged ${path.relative(root, folder)} (helper sha256 ${sha256}). Wire${process.env.NETWORK_GUARD_SETUP_SMOKE === '1' ? ' and setup' : ''} checks passed.`);
 
 function readme() {
-  return `Anon Network Guard ${buildVersion.version} for Windows (${arch})${channel === 'development' ? ' - development channel, test builds of Anon only' : ''}
+  return `Anon Network Guard ${buildVersion.version} for Windows (${arch})${channel === 'development' ? ' - development channel only' : ''}
 
-Network Guard lets the Anon browser extension read your VPN app's connection
-status and, if you turn on auto-connect, ask it to connect. It is not a VPN. It
-does not route, inspect or block traffic, and it has no network access of its own.
+Network Guard lets Anon extension read your VPN app's connection status.
+If you enable auto-connect, the extension can ask it to connect. A connected
+status does not verify browser routing. Guard never inspects or blocks traffic.
 
-Install for your Windows account (no administrator rights, no background service):
-double-click anon-network-guard-setup.exe, or run
+Open Google Chrome, Microsoft Edge, Brave or Chromium at least once.
+Extract the complete ZIP, double-click anon-network-guard-setup.exe and
+choose Install or update. Setup runs for your own user without administrator
+rights. Open Network Guard in Anon extension settings, allow local access
+and verify the connection.
 
-  anon-network-guard-setup.exe install
+Reopen Setup to see installed browsers, repair registration or uninstall.
+To update, run Setup from the newly downloaded and verified release.
+You can also run these commands in PowerShell from the extracted folder.
 
-This registers Network Guard with the Google Chrome, Microsoft Edge, Brave and
-Chromium profiles on this account. Open the browser once before installing.
+  .\\anon-network-guard-setup.exe install
+  .\\anon-network-guard-setup.exe check
+  .\\anon-network-guard-setup.exe repair
+  .\\anon-network-guard-setup.exe update
+  .\\anon-network-guard-setup.exe uninstall
 
-Then in Anon: Settings > Connection privacy > Allow local access > Verify Network Guard.
+Setup works offline and leaves your VPN and browser permissions unchanged.
+Mullvad and IVPN support status and connect. NordVPN and Proton VPN support
+opening the provider app. Install the signed VPN app under Program Files.
 
-Check or remove it from this folder:
-
-  anon-network-guard-setup.exe check
-  anon-network-guard-setup.exe uninstall
-
-VPN apps: Mullvad and IVPN (status and connect), NordVPN and Proton VPN (open
-the app). Network Guard only uses a VPN app installed in Program Files and
-signed by its publisher.
-
-Source, checksums and verification: https://github.com/anondotinc/network-guard
-Setup guide: https://anon.inc/setup/network-guard?os=windows
+https://github.com/anondotinc/network-guard
+https://anon.inc/setup/network-guard?os=windows
 `;
 }

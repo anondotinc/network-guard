@@ -142,16 +142,14 @@ and would answer it from a provider or with `ok:true`; "malformed" means it
 rejects it before that (`invalidRequest`, `unsupportedVersion`,
 `unsupportedMethod`). The shim decides this with the helper's own router.
 [`conformance/shim.json`](conformance/shim.json) pins its replies, and its
-malformed-request bytes match the Swift helper's.
+malformed-request tests cover the compiled Rust host.
 
-The shim's parser is stricter than Foundation's. Bytes that are not strict
-UTF-8 JSON (a byte-order mark, UTF-16, a trailing comma) or that repeat a
-top-level key may read differently to the Swift helper, so they are its to
-answer. While the app runs, they are relayed like any v1–v8 request. They are
-never v9 and never served from the bridge's cache. While the app can't be
-reached, the shim answers them by its own reading (for example
-`invalidRequest`); the `helperResponse` cases in `shim.json` pin those
-differences. "Running" means the app answers its socket hello within 2 s. An
+The shim preserves compatibility with previous installs by forwarding ambiguous
+bytes unchanged when the app is running. They never select v9 actions or enter
+the cache. The Rust host rejects duplicate top-level keys and non-strict JSON
+before any provider operation. Legacy Foundation-only responses in the fixture
+are historical. The shim's own offline error prediction uses inert adapters.
+"Running" means the app answers its socket hello within 2 s. An
 app that is alive but silent longer is reported as not running, and its
 requests get `appNotRunning`.
 
@@ -233,7 +231,10 @@ staging records outside this public catalog to record pending signing checks.
 - Product display name: **Anon Network Guard**. The workspace path remains
   `frontend/network-helper`; native host/bundle IDs, executables, consent keys,
   protocol fields, and the catalog product key `network-helper` are unchanged.
-- Extension development builds retain their existing Swift scratch/output path at
-  `../extension/native/network-helper/.build` so current registration still works.
+- The extension builds the host in `../extension/native/network-helper/.build/rust`.
+  Build scripts never overwrite an older registered Swift helper. Use Setup to
+  update the current user's install or explicitly select a development variant.
+- The Dashboard reads an optional extension snapshot. Its status message is
+  outside the native protocol and cannot request a provider action.
 - Installer tests use temporary user homes, never real Chrome registrations.
 - SDK/wallet runtime and request-blocking activation are outside this repository.

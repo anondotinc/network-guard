@@ -17,7 +17,7 @@ pub fn run(path: &str, args: &[&str], limits: Limits) -> Result<Vec<u8>> {
         .args(args)
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
-        .env("LANG", "C.UTF-8")
+        .env("LANG", if cfg!(target_os = "macos") { "en_US.UTF-8" } else { "C.UTF-8" })
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
@@ -159,7 +159,8 @@ mod tests {
         let output = String::from_utf8(run("/usr/bin/env", &[], DEFAULT).unwrap()).unwrap();
         let mut lines: Vec<&str> = output.lines().collect();
         lines.sort();
-        assert_eq!(lines, ["LANG=C.UTF-8", "PATH=/usr/bin:/bin"]);
+        let lang = if cfg!(target_os = "macos") { "LANG=en_US.UTF-8" } else { "LANG=C.UTF-8" };
+        assert_eq!(lines, [lang, "PATH=/usr/bin:/bin"]);
     }
 
     #[test]

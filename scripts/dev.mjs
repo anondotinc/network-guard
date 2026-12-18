@@ -2,25 +2,25 @@
 // Development install of Anon Network Guard, development channel only:
 // host inc.anon.network_helper.dev for extension foghepoakbdbpbjknofnhbhpiehpmdac.
 //
-//   node scripts/dev.mjs install [--variant swift|device] [--from <path>] [--no-login-item]
+//   node scripts/dev.mjs install [--variant helper|device] [--from <path>] [--no-login-item]
 //   node scripts/dev.mjs status
 //   node scripts/dev.mjs rollback
 //   node scripts/dev.mjs uninstall [--from <Setup.app>]
 //   Every command also takes --home <dir>, --applications <dir> and --json.
 //
-// swift   Builds the Setup app (or takes --from <Setup.app>) and installs its
+// helper  Builds the Setup app (or takes --from <Setup.app>) and installs its
 //         helper headlessly with the same installer the Setup window uses.
 //         Earlier versions stay installed, for rollback. Verified with a real
 //         v8 describe round trip against the registered host path.
 // device  Builds the Device Guard app (or takes --from <App.app>), installs it
-//         to ~/Applications, backs up the Swift host manifest and points the
-//         host at the app's shim. The app bridges v1–v8 to the installed Swift
-//         helper, so the Swift variant is installed first if it is missing.
+//         to ~/Applications, backs up the helper manifest and points the
+//         host at the app's shim. New bundles include their own Rust helper.
+//         Older app builds still need the separately installed helper.
 //         Registers the LaunchAgent login item (only in the account's real
 //         home), starts the app through the shim's v9 openApp and verifies
 //         appStatus and a v8 describe through the bridge.
 //
-// `install --variant swift` from the device variant stops the app, removes its
+// `install --variant helper` from the device variant stops the app, removes its
 // login item and restores the backed-up manifest before installing. So does a
 // device install that switched the host but could not start or verify the app.
 // `uninstall` removes the app, its run directory and the development helper
@@ -242,7 +242,7 @@ export class Dev {
   shim() { return path.join(this.layout.app, 'Contents/MacOS/anon-guard-host'); }
   appBinary() { return path.join(this.layout.app, 'Contents/MacOS/anon-guard'); }
 
-  // Swift ---------------------------------------------------------------
+  // Setup ---------------------------------------------------------------
 
   setupApp(from) {
     if (from) {
@@ -274,7 +274,7 @@ export class Dev {
 
   describeSwift() {
     const variant = this.variant();
-    if (variant.kind !== 'swift') throw new Error(`The development host is ${variant.kind}, not the Swift helper.`);
+    if (variant.kind !== 'swift') throw new Error(`The development host is ${variant.kind}, not the standalone helper.`);
     const [reply] = nativeSession(variant.path, [{ v: 8, id: uuid(), method: 'describe' }], { home: this.home });
     if (!reply.ok || reply.helper?.channel !== 'development') throw new Error(`describe failed: ${JSON.stringify(reply)}`);
     return { path: variant.path, version: variant.version, describe: reply.helper };
@@ -296,7 +296,7 @@ export class Dev {
     this.save();
     const verified = this.describeSwift();
     if (verified.describe.version !== payload.version) throw new Error(`describe reports ${verified.describe.version}, expected ${payload.version}.`);
-    this.log(`Swift helper ${verified.describe.version} (${verified.describe.build}) installed and answering v8 describe: ${verified.path}`);
+    this.log(`standalone helper ${verified.describe.version} (${verified.describe.build}) installed and answering v8 describe: ${verified.path}`);
     return verified;
   }
 
@@ -360,25 +360,26 @@ export class Dev {
     return nativeSession(this.shim(), requests, { home: this.home, timeout });
   }
 
-  /** v9 appStatus plus a v8 describe through the shim, the app and the Swift helper. */
+  /** v9 appStatus plus a v8 describe through the shim, the app and its helper. */
   checkDevice() {
     const [status, describe] = this.shimSession([{ v: 9, id: uuid(), method: 'appStatus' }, { v: 8, id: uuid(), method: 'describe' }]);
     return { status, describe };
   }
 
   installDevice({ from, loginItem = true } = {}) {
-    if (swiftVersions(this.layout).length === 0) {
-      this.log('The bridge needs the Swift helper; installing it first.');
+    if (this.variant().kind === 'foreign') throw new Error('The development host has a foreign registration. Leaving it alone.');
+    const source = this.deviceApp(from);
+    this.assertOurApp(source);
+    const embedded = existsSync(path.join(source, 'Contents/MacOS/anon-network-helper'));
+    if (!embedded && swiftVersions(this.layout).length === 0) {
+      this.log('This older app needs a standalone helper. Installing it first.');
       this.installSwift();
     }
     const current = this.variant();
-    if (current.kind === 'foreign') throw new Error(`The development host points at ${current.path}; not replacing a foreign registration.`);
     const installed = swiftVersions(this.layout);
-    const bridged = current.kind === 'swift' ? current.version : (readJson(this.layout.bridge)?.helper ?? installed.at(-1));
-    if (!installed.includes(bridged)) throw new Error(`Swift helper ${bridged} is not installed.`);
+    const bridged = embedded ? 'embedded' : current.kind === 'swift' ? current.version : (readJson(this.layout.bridge)?.helper ?? installed.at(-1));
+    if (!embedded && !installed.includes(bridged)) throw new Error(`Standalone helper ${bridged} is not installed.`);
 
-    const source = this.deviceApp(from);
-    this.assertOurApp(source);
     this.replaceApp(source);
     this.state.runDir = this.appPaths()?.runDir ?? this.state.runDir ?? null;
 
@@ -393,16 +394,18 @@ export class Dev {
     }
     try {
       writePrivate(this.layout.manifest, JSON.stringify(manifest, null, 2) + '\n');
-      writePrivate(this.layout.bridge, JSON.stringify({ schemaVersion: 1, helper: bridged }) + '\n');
+      // Preserve an older app’s choice in case it is restored by rollback.
+      if (!embedded) writePrivate(this.layout.bridge, JSON.stringify({ schemaVersion: 1, helper: bridged }) + '\n');
       this.state.variant = 'device';
       this.save();
       const loginItemError = this.registerLoginItem(loginItem);
       const [opened] = this.shimSession([{ v: 9, id: uuid(), method: 'openApp' }], 20000);
       if (!opened.ok) throw new Error(`openApp: ${opened.error}`);
       const { status, describe } = this.checkDevice();
-      if (!status.app?.running || !describe.ok || describe.helper?.channel !== 'development')
+      if (!status.app?.running || !describe.ok || describe.helper?.channel !== 'development' ||
+          (embedded && describe.helper.version !== status.app.version))
         throw new Error(`The app does not answer through the shim: ${JSON.stringify({ status, describe })}`);
-      this.log(`Device Guard app ${status.app.version} running (start at login: ${status.app.startAtLogin}), bridging to Swift helper ${describe.helper.version} (${bridged}).`);
+      this.log(`Device Guard app ${status.app.version} running (start at login: ${status.app.startAtLogin}), using helper ${describe.helper.version} (${bridged}).`);
       return { status, describe, bridged, ...(loginItemError ? { loginItemError } : {}) };
     } catch (error) {
       error.message = `${error.message.replace(/\.?$/, '.')} ${this.undoSwitch()}`;
@@ -430,10 +433,10 @@ export class Dev {
   undoSwitch() {
     try {
       this.leaveDevice();
-      if (this.variant().kind === 'swift') return 'The development host is back on the Swift helper.';
-      return 'The development host is unregistered; `node scripts/dev.mjs install --variant swift` registers the Swift helper.';
+      if (this.variant().kind === 'swift') return 'The development host is back on the standalone helper.';
+      return 'The development host is unregistered; `node scripts/dev.mjs install --variant helper` registers the standalone helper.';
     } catch (undo) {
-      return `The development host still points at the Device Guard shim (${undo.message}); \`node scripts/dev.mjs install --variant swift\` gives it back to the Swift helper.`;
+      return `The development host still points at the Device Guard shim (${undo.message}); \`node scripts/dev.mjs install --variant helper\` gives it back to the standalone helper.`;
     }
   }
 
@@ -488,7 +491,7 @@ export class Dev {
     this.state.loginItem = false;
   }
 
-  /** Stops the app, removes its login item, and gives the host back to the Swift helper. */
+  /** Stops the app, removes its login item, and gives the host back to the standalone helper. */
   leaveDevice() {
     this.quitApp();
     this.dropLoginItem();
@@ -498,7 +501,7 @@ export class Dev {
       const saved = backup && existsSync(backup) ? readFileSync(backup, 'utf8') : null;
       if (saved && classifyManifest(JSON.parse(saved), this.layout).kind === 'swift' && existsSync(JSON.parse(saved).path)) {
         writePrivate(this.layout.manifest, saved);
-        this.log('Restored the Swift host manifest.');
+        this.log('Restored the standalone host manifest.');
       } else {
         rmSync(this.layout.manifest);
       }
@@ -511,9 +514,11 @@ export class Dev {
   // Commands ------------------------------------------------------------
 
   install({ variant = 'swift', from, loginItem = true } = {}) {
+    // Keep 'swift' as the persistent receipt/JSON key and legacy CLI spelling.
+    if (variant === 'helper') variant = 'swift';
     if (variant === 'swift') return { variant, swift: this.installSwift({ from }) };
     if (variant === 'device') return { variant, device: this.installDevice({ from, loginItem }) };
-    throw new Error('--variant is swift or device.');
+    throw new Error('--variant is helper or device.');
   }
 
   status() {
@@ -533,11 +538,15 @@ export class Dev {
     }
     if (result.device.installed) {
       result.device.version = plistValue(this.layout.app, 'CFBundleShortVersionString');
-      if (current.kind === 'device') result.swift.active = result.device.bridged;
+      if (existsSync(path.join(this.layout.app, 'Contents/MacOS/anon-network-helper'))) result.device.bridged = 'embedded';
+      else if (current.kind === 'device') result.swift.active = result.device.bridged;
       try {
         const [status] = this.shimSession([{ v: 9, id: uuid(), method: 'appStatus' }]);
         Object.assign(result.device, { running: status.app.running, startAtLogin: status.app.startAtLogin, shim: status.shim.version });
-        if (current.kind === 'device' && status.app.running) result.swift.describe = this.checkDevice().describe.helper;
+        if (current.kind === 'device' && status.app.running) {
+          result.device.describe = this.checkDevice().describe.helper;
+          if (result.device.bridged !== 'embedded') result.swift.describe = result.device.describe;
+        }
       } catch (error) { result.device.error = error.message; }
     }
     return result;
@@ -547,13 +556,13 @@ export class Dev {
     const current = this.variant();
     if (current.kind === 'swift') {
       const target = previousSwiftVersion(this.state.swiftHistory, swiftVersions(this.layout), current.version);
-      if (!target) throw new Error('No earlier Swift helper version is installed.');
+      if (!target) throw new Error('No earlier standalone helper version is installed.');
       this.setup(this.setupApp(this.reusableSetupApp()), ['--activate', target]);
       this.state.swiftHistory = this.state.swiftHistory.filter((entry) => entry !== current.version);
       this.remember(target);
       this.save();
       const verified = this.describeSwift();
-      this.log(`Rolled the Swift helper back to ${target}.`);
+      this.log(`Rolled the standalone helper back to ${target}.`);
       return { variant: 'swift', from: current.version, to: target, describe: verified.describe };
     }
     if (current.kind === 'device') {
@@ -564,7 +573,7 @@ export class Dev {
       this.assertOurApp(saved);
       this.quitApp();
       this.assertOurApp(this.layout.app);
-      run(LSREGISTER, ['-u', this.layout.app], { quiet: true });
+      if (this.realHome) run(LSREGISTER, ['-u', this.layout.app], { quiet: true });
       rmSync(this.layout.app, { recursive: true });
       renameSync(saved, this.layout.app);
       rmSync(path.join(this.layout.dev, latest), { recursive: true, force: true });
@@ -587,7 +596,7 @@ export class Dev {
       this.quitApp();
       this.dropLoginItem();
       if (this.variant().kind === 'device') this.leaveDevice();
-      run(LSREGISTER, ['-u', this.layout.app], { quiet: true });
+      if (this.realHome) run(LSREGISTER, ['-u', this.layout.app], { quiet: true });
       rmSync(this.layout.app, { recursive: true });
       removed.push(this.layout.app);
     }
@@ -641,10 +650,10 @@ function parse(argv) {
 
 function printStatus(status, log) {
   log(`Development host ${status.host.name}: ${status.variant}${status.host.path ? ` → ${status.host.path}` : ''}`);
-  log(`  Swift helper: ${status.swift.installed.length} installed${status.swift.active ? `, active ${status.swift.active}` : ''}` +
+  log(`  standalone helper: ${status.swift.installed.length} installed${status.swift.active ? `, active ${status.swift.active}` : ''}` +
     `${status.swift.describe ? ` (describe: ${status.swift.describe.version}, build ${status.swift.describe.build})` : ''}`);
   if (status.device.installed) {
-    log(`  Device Guard app ${status.device.version}: ${status.device.running ? 'running' : 'not running'}, start at login ${status.device.startAtLogin ?? 'unknown'}, shim ${status.device.shim ?? '?'}`);
+    log(`  Device Guard app ${status.device.version} (helper ${status.device.bridged ?? 'unknown'}): ${status.device.running ? 'running' : 'not running'}, start at login ${status.device.startAtLogin ?? 'unknown'}, shim ${status.device.shim ?? '?'}`);
   } else {
     log('  Device Guard app: not installed');
   }

@@ -6,6 +6,13 @@ development build today, and nothing here makes it available. The
 [release checklist](release-checklist.md) and the [operator runbook](../release/OPERATOR.md)
 still govern every publication step.
 
+## Candidate 0.2.0
+
+The universal app embeds the Rust host and signs it before the shim and app.
+The development CLI exercises registration, standalone coexistence, rollback
+and teardown. The production first-launch registration and removal UI below
+remain release work. The signed Setup distribution remains the public path.
+
 ## Goal
 
 Ship the Device Guard app on macOS with the same assurance as the helper:

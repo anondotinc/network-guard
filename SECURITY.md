@@ -6,6 +6,16 @@ The native helper is a short-lived Chrome native-messaging process, not a servic
 The VPN protocols have no sockets, wallet IPC, login storage, telemetry, automatic
 updater, or shell command API. The user retains control of VPN accounts and configuration.
 
+The optional Device Guard preview adds a per-user local socket and a host
+shim. Its client checks peer ownership and uses bounded waits. A local program
+with the same user privileges falls within the same trust boundary. See the
+[bridge design](device/README.md) for socket details and caching limits.
+
+The 0.2.0 Rust host rejects repeated request fields. Setup and the optional
+tray use the same host implementation. The extension can separately opt in to
+share a recent check time and coarse result with the Dashboard origin. This
+never grants the website a native host, a device socket or a VPN control path.
+
 Only one exact `chrome-extension://<id>/` origin is accepted in each build channel.
 Chrome's `nativeMessaging` permission and the user-owned host manifest are required.
 The origin argument is not a defense against another process already running as

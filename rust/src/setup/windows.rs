@@ -215,21 +215,33 @@ impl Installer {
     /// The version a browser's registration points at, or `None` without one.
     /// A registration that isn't this installer's manifest is a conflict.
     fn registered(&self, browser: &Browser, receipt: Option<&Receipt>) -> Result<Option<Payload>> {
-        let Some(value) = self.read_key(browser)? else { return Ok(None) };
+        let value = self.read_key(browser)?;
         let manifest_path = self.manifest_path();
-        if Some(value.as_str()) != manifest_path.to_str() {
+        if value.is_some() && value.as_deref() != manifest_path.to_str() {
             return Err(SetupError::RegistrationConflict);
         }
+        // The browsers share a file. Verify it even if the last key went
+        // missing, so an orphaned foreign manifest stays untouched.
         self.safe(&manifest_path)?;
+        if fs::symlink_metadata(&manifest_path).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound) {
+            // A missing file can be repaired if our receipt owns the key.
+            // Chrome and Brave share the same registry location.
+            if value.is_some()
+                && !receipt
+                    .is_some_and(|r| r.browsers.iter().any(|id| super::browser(id).is_some_and(|owned| owned.registry == browser.registry)))
+            {
+                return Err(SetupError::RegistrationConflict);
+            }
+            return Ok(None);
+        }
         let Ok(bytes) = read_regular(&manifest_path, 16384) else { return Err(SetupError::RegistrationConflict) };
         let manifest: Value = serde_json::from_slice(&bytes).map_err(|_| SetupError::RegistrationConflict)?;
-        receipt
+        let payload = receipt
             .and_then(|receipt| {
                 receipt.versions.iter().find(|payload| manifest::matches(&manifest, &self.executable(payload).to_string_lossy()))
             })
-            .cloned()
-            .map(Some)
-            .ok_or(SetupError::RegistrationConflict)
+            .ok_or(SetupError::RegistrationConflict)?;
+        Ok(value.map(|_| payload.clone()))
     }
 
     fn present(&self) -> Result<Vec<&'static Browser>> {
@@ -282,7 +294,7 @@ impl Installer {
         Ok(State::Installed { version: active.version, browsers: receipt.browsers })
     }
 
-    pub fn install(&self, payload: &Payload, bundled: &Path) -> Result<Vec<&'static str>> {
+    pub fn apply(&self, action: Action, payload: &Payload, bundled: &Path) -> Result<Vec<&'static str>> {
         payload.validate()?;
         let bytes = read_regular(bundled, 64 << 20).map_err(|_| SetupError::InvalidPayload)?;
         if digest(&bytes) != payload.sha256 {
@@ -297,6 +309,7 @@ impl Installer {
         }
         self.with_lock(|| {
             let mut receipt = self.receipt()?.unwrap_or(Receipt { versions: Vec::new(), browsers: Vec::new() });
+            receipt.check_action(action, payload)?;
             for browser in &BROWSERS {
                 self.registered(browser, Some(&receipt))?;
             }
@@ -320,7 +333,11 @@ impl Installer {
             // Journal ownership before materializing a version.
             self.write_json(&self.receipt_path(), &receipt.to_json())?;
             self.make_directory(&directory)?;
-            self.write_atomic(&binary, &bytes)?;
+            // Chrome may hold the running image open. Skip replacing verified
+            // bytes when only browser registration needs repair.
+            if !read_regular(&binary, 64 << 20).is_ok_and(|written| digest(&written) == payload.sha256) {
+                self.write_atomic(&binary, &bytes)?;
+            }
             if read_regular(&binary, 64 << 20).map(|written| digest(&written)).ok().as_deref() != Some(payload.sha256.as_str()) {
                 return Err(SetupError::InvalidPayload);
             }
@@ -354,7 +371,8 @@ impl Installer {
             let Some(receipt) = self.receipt()? else { return Ok(()) };
             let mut registrations = Vec::new();
             for browser in &BROWSERS {
-                if self.registered(browser, Some(&receipt))?.is_some() {
+                self.registered(browser, Some(&receipt))?;
+                if self.read_key(browser)?.is_some() {
                     registrations.push(browser);
                 }
             }

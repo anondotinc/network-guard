@@ -1,6 +1,6 @@
 # Network Guard on Linux
 
-The Linux helper is a Rust port in [`rust/`](../rust). It speaks the same wire
+The Linux helper and setup are written in Rust under [`rust/`](../rust). The helper speaks the same wire
 protocol as the macOS helper and passes the same [conformance fixtures](../conformance/README.md).
 This page covers what differs on Linux: how provider apps are trusted, where
 files go, which browsers work, and how releases are built.
@@ -105,26 +105,62 @@ recursively, and refuses to uninstall if an unexpected file sits in a version
 folder. The connection lock and setup lock live in `$XDG_RUNTIME_DIR` (or
 `/run/user/<uid>`), never in shared `/tmp`.
 
-## Build and release
+## Install, repair and update
+
+Extract the complete verified folder and open each supported browser once.
+Run these commands from that folder as your own desktop user. Setup needs a
+private user runtime directory and never asks for root or contacts a server.
 
 ```sh
-cd rust && cargo test --locked && cargo test --locked --features development && cd ..
-node scripts/build-linux.mjs --channel production   # on Linux
-node release/cli.mjs package-linux --folder dist/linux/production/anon-network-guard-<version>-linux-<arch> \
-  --version <version> --build-id <build> --out <new dir>
+./anon-network-guard-setup check
+./anon-network-guard-setup install
 ```
 
-`build-linux.mjs` builds static binaries for the host architecture, stages the
-release folder, and exercises the built binaries: the wire protocol through a
-real process, then install, check and uninstall in a throwaway home.
-`package-linux` refuses anything but the exact staged file set, checks that both
-binaries are static ELF for the same architecture and that `payload.json`
-matches the helper, and writes a byte-reproducible `.tar.gz`.
+Open Network Guard in Anon extension settings, allow local access and verify
+the connection. Installing the helper leaves browser permissions unchanged.
 
-A Linux artifact has no OS signature. In the release catalog it carries
-`signing: {kind: "catalog-sha256"}`: the detached Ed25519 signature over the
-catalog, which pins the tarball's SHA-256, is its authenticity. Verify a
-download with `node release/cli.mjs verify` against the published catalog.
+- `check` lists the installed version and browsers. It compares the local
+  version with the extracted release and flags missing or damaged files.
+- `repair` restores registrations and the helper from the same release. Use it
+  after adding another browser. A conflicting registration blocks changes.
+- `update` applies a verified newer release from its newly extracted folder.
+  It requires an existing installation. Setup rejects older versions.
+- `uninstall` removes only this user's matching channel. No VPN settings change.
+
+## Build and release
+
+Use Rust stable with the matching `x86_64-unknown-linux-musl` or
+`aarch64-unknown-linux-musl` target and Node 22. From the repository root
+on Linux, the following builds a local test package.
+
+```sh
+(cd rust && cargo test --locked && cargo test --locked --features development)
+node scripts/build-linux.mjs --channel production
+version=$(node --input-type=module -e "import {buildVersion as v} from './scripts/version.mjs'; console.log(v.version)")
+build=$(node --input-type=module -e "import {buildVersion as v} from './scripts/version.mjs'; console.log(v.build)")
+arch=$(node -p "process.arch === 'x64' ? 'x86_64' : 'arm64'")
+node release/cli.mjs package-linux --folder "dist/linux/production/anon-network-guard-$version-linux-$arch" \
+  --version "$version" --build-id "$build" --out dist/linux/package
+```
+
+The build checks native messaging through real pipes. It then installs, checks,
+repairs, updates and removes the staged helper in a temporary home. For the
+unpacked extension, use `--channel development`. Add `--with-device` to stage the
+tray and host preview separately under `dist/device/linux` and exercise startup,
+the bridge and shutdown in a headless session. Setup registers the helper
+directly. The preview stays out of the release and browser registration.
+
+For a cross-build, configure the target toolchain, add `--cross-arch arm64`
+or `--cross-arch x86_64` and transfer the staged `dist/cross` tree to the same
+checkout on the target. Cross-builds only check static files. Replace
+`--cross-arch <arch>` with `--verify-cross` on the target and keep the same
+channel and preview flags to run native checks on the staged bytes.
+
+`package-linux` validates the exact file set, static ELF architecture and
+helper SHA-256 in `payload.json`. It writes a reproducible test archive by
+default. A public release needs the signed catalog process in the
+[release guide](../release/README.md). The signed catalog pins the archive's
+SHA-256. Use `node release/cli.mjs verify` against that catalog before installing.
 
 CI builds and tests on `ubuntu-24.04` (x86_64) and `ubuntu-24.04-arm` (arm64).
 No provider is contacted in CI. Live checks against each installed VPN app are

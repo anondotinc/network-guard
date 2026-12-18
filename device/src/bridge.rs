@@ -1,9 +1,10 @@
 //! Bridge mode: the app answers v1–v8 by delegating each request to the
-//! installed helper, framed exactly as Chrome frames it (`<helper> <origin>`,
+//! Rust helper, framed exactly as Chrome frames it (`<helper> <origin>`,
 //! a 4-byte little-endian length, the request bytes, then EOF), one helper
 //! process per request. The helper's reply bytes are relayed unchanged.
 //!
-//! The helper is found from its installer's root, never a fixed path: the
+//! Bundled macOS apps use the helper signed inside the app. Standalone
+//! builds look up the installed helper under the channel root. The
 //! receipt (`installation.json`) lists the installed versions, and
 //! `bridge.json` in the app's support directory names the one to use (else
 //! the newest). The file must be a regular file the user owns.
@@ -287,6 +288,22 @@ fn bridge_choice() -> Option<String> {
 
 /// The helper executable the bridge runs.
 pub fn resolve_helper() -> Result<PathBuf, &'static str> {
+    // The macOS application ships its own helper. A missing or damaged
+    // embedded payload must not fall through to a different installation.
+    #[cfg(target_os = "macos")]
+    {
+        let exe = std::env::current_exe().map_err(|_| "app path unavailable")?;
+        if let Some(dir) = exe.parent().filter(|path| path.ends_with("Contents/MacOS")) {
+            let helper = dir.join(HELPER_EXE);
+            let meta = std::fs::symlink_metadata(&helper).map_err(|_| "bundled helper missing")?;
+            use std::os::unix::fs::MetadataExt;
+            let app = std::fs::metadata(&exe).map_err(|_| "app metadata missing")?;
+            if !meta.is_file() || meta.uid() != app.uid() || meta.mode() & 0o022 != 0 || meta.mode() & 0o111 == 0 {
+                return Err("untrusted bundled helper");
+            }
+            return Ok(helper);
+        }
+    }
     let versions = installed_versions()?;
     let chosen = match bridge_choice() {
         Some(choice) if versions.contains(&choice) => choice,

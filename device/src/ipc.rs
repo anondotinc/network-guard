@@ -12,10 +12,22 @@ use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use interprocess::local_socket::{prelude::*, ListenerOptions, Name, Stream};
+#[cfg(unix)]
+use interprocess::local_socket::Stream;
+use interprocess::local_socket::{prelude::*, ListenerOptions, Name};
 use serde_json::{json, Value};
 
 use crate::VERSION;
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+mod windows_client;
+
+#[cfg(unix)]
+pub type Client = Stream;
+#[cfg(windows)]
+pub use windows_client::Client;
 
 pub const IPC_VERSION: u64 = 1;
 /// Wallet frames are at most 4 KiB; the CLI's status reply is small too.
@@ -171,7 +183,9 @@ pub fn bind() -> Result<Bound, BindError> {
 /// On Windows the first pipe instance is the lock: a second create fails while it lives.
 #[cfg(windows)]
 pub fn bind() -> Result<Bound, BindError> {
-    match ListenerOptions::new().name(socket_name()?).create_sync() {
+    use interprocess::os::windows::local_socket::ListenerOptionsExt;
+    let options = ListenerOptions::new().name(socket_name()?).security_descriptor(windows::private_descriptor()?);
+    match options.create_sync() {
         Ok(listener) => Ok(Bound { listener }),
         Err(e) if e.kind() == io::ErrorKind::AddrInUse || e.kind() == io::ErrorKind::PermissionDenied => Err(BindError::AlreadyRunning),
         Err(e) => Err(e.into()),
@@ -191,9 +205,7 @@ pub fn check_peer(conn: &Stream) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-pub fn check_peer(_: &Stream) -> io::Result<()> {
-    Ok(())
-}
+pub use windows::check_peer;
 
 /// Why `connect` found no app to talk to.
 #[derive(Debug)]
@@ -210,18 +222,24 @@ pub enum ConnectError {
 /// Returns the stream, with `IO_TIMEOUT` for what follows, and the app's
 /// version. `role` is "shim" or "cli". On Unix the socket counts only in this
 /// user's private run directory, with this user's process behind it.
-pub fn connect(role: &str, origin: &str) -> Result<(Stream, String), ConnectError> {
+pub fn connect(role: &str, origin: &str) -> Result<(Client, String), ConnectError> {
     connect_within(role, origin, HELLO_TIMEOUT)
 }
 
 /// `connect` with another bound on the hello (at least 100 ms).
-pub fn connect_within(role: &str, origin: &str, hello: Duration) -> Result<(Stream, String), ConnectError> {
+pub fn connect_within(role: &str, origin: &str, hello: Duration) -> Result<(Client, String), ConnectError> {
     use ConnectError::Unreachable;
+    let timeout = hello.max(Duration::from_millis(100));
     #[cfg(unix)]
-    check_run_dir().map_err(Unreachable)?;
-    let mut stream = Stream::connect(socket_name().map_err(Unreachable)?).map_err(Unreachable)?;
-    check_peer(&stream).map_err(Unreachable)?;
-    set_timeouts(&stream, hello.max(Duration::from_millis(100)));
+    let mut stream = {
+        check_run_dir().map_err(Unreachable)?;
+        let stream = Stream::connect(socket_name().map_err(Unreachable)?).map_err(Unreachable)?;
+        check_peer(&stream).map_err(Unreachable)?;
+        set_timeouts(&stream, timeout);
+        stream
+    };
+    #[cfg(windows)]
+    let mut stream = Client::connect(timeout)?;
     let reply = write_json(&mut stream, &json!({ "ipc": IPC_VERSION, "role": role, "origin": origin, "peer": VERSION }))
         .and_then(|_| read_json(&mut stream));
     let hello = match reply {
@@ -234,7 +252,10 @@ pub fn connect_within(role: &str, origin: &str, hello: Duration) -> Result<(Stre
         return Err(Unreachable(io::Error::new(io::ErrorKind::InvalidData, "ipcVersion")));
     }
     let version = hello.get("app").and_then(Value::as_str).unwrap_or_default().to_string();
+    #[cfg(unix)]
     set_timeouts(&stream, IO_TIMEOUT);
+    #[cfg(windows)]
+    stream.begin_request();
     Ok((stream, version))
 }
 
@@ -244,13 +265,14 @@ pub fn timed_out(error: &io::Error) -> bool {
 }
 
 /// One request frame out, one reply frame back.
-pub fn exchange(stream: &mut Stream, frame: &[u8]) -> io::Result<Vec<u8>> {
+pub fn exchange(stream: &mut Client, frame: &[u8]) -> io::Result<Vec<u8>> {
+    #[cfg(windows)]
+    stream.begin_request();
     write_frame(stream, frame)?;
     read_frame(stream)?.ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "app closed"))
 }
 
-/// Unix sockets get read/write deadlines; named pipes have none (interprocess
-/// reports Unsupported), so on Windows a hung app can still hold a request.
+#[cfg(unix)]
 fn set_timeouts(stream: &Stream, timeout: Duration) {
     let _ = stream.set_recv_timeout(Some(timeout));
     let _ = stream.set_send_timeout(Some(timeout));
