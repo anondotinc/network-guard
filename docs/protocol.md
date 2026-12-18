@@ -156,7 +156,7 @@ provider-free, like v4.
 ```
 
 `providers` is the capability map for this platform. Use it instead of inferring
-support from the version: Linux has no Proton status, so a Linux helper omits
+support from the version: Linux and Windows have no Proton status, so their helpers omit
 protocol 6 and answers v6 `status` with `unsupportedMethod`. The legacy `probe`
 reply keeps its fixed per-provider list for compatibility.
 

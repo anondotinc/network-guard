@@ -187,7 +187,7 @@ function deviceAppWithShim(root, layout) {
 
 const macOnly = { skip: process.platform !== 'darwin' && 'ditto and plutil are macOS tools' };
 
-test('a device install that cannot start the app gives the host back to the Swift helper', macOnly, t => {
+test('a device install that cannot start the app gives the host back to the standalone helper', macOnly, t => {
   const root = home(t);
   const dev = new Dev({ home: root, log: () => {} });
   dev.quitApp = () => {};
@@ -195,7 +195,7 @@ test('a device install that cannot start the app gives the host back to the Swif
   // Stands in for the shim: the app could not be started (for example, macOS blocked it).
   dev.shimSession = (requests) => requests.map(({ v, id }) => ({ v, id, ok: false, error: 'appStartFailed' }));
   assert.throws(() => dev.installDevice({ from: deviceAppWithShim(root, dev.layout) }),
-    /^Error: openApp: appStartFailed\. The development host is back on the Swift helper\.$/);
+    /^Error: openApp: appStartFailed\. The development host is back on the standalone helper\.$/);
   assert.equal(readFileSync(dev.layout.manifest, 'utf8'), swift);
   assert.ok(!existsSync(dev.layout.bridge));
   assert.equal(loadState(dev.layout).variant, 'swift');
@@ -219,7 +219,7 @@ test('a login item that cannot be registered is reported, and the install goes o
   assert.equal(dev.variant().kind, 'device');
 });
 
-test('installing the Swift helper records whether dev.mjs created the installation', t => {
+test('installing the standalone helper records whether dev.mjs created the installation', t => {
   for (const preexisting of [false, true]) {
     const root = home(t);
     const dev = new Dev({ home: root, log: () => {} });
@@ -280,4 +280,22 @@ test('uninstall removes the app\'s run directory outside the support folder, and
     assert.ok(existsSync(dir), name);
     rmSync(dir, { recursive: true });
   }
+});
+
+test('a self-contained device app installs without another helper or registration', macOnly, t => {
+  const root = home(t);
+  const dev = new Dev({ home: root, log: () => {} });
+  const from = deviceAppWithShim(root, dev.layout);
+  writeFileSync(path.join(from, 'Contents/MacOS/anon-network-helper'), 'fixture');
+  dev.quitApp = () => {};
+  dev.installSwift = () => assert.fail('must not install a second helper');
+  dev.shimSession = requests => requests.map(({ v, id, method }) => method === 'describe'
+    ? { v, id, ok: true, helper: { channel: 'development', version: '0.2.0' } }
+    : { v, id, ok: true, app: { running: true, version: '0.2.0', startAtLogin: 'off' }, shim: { version: '0.2.0' } });
+  const result = dev.installDevice({ from, loginItem: false });
+  assert.equal(result.bridged, 'embedded');
+  assert.equal(dev.variant().kind, 'device');
+  assert.ok(!existsSync(dev.layout.bridge));
+  dev.leaveDevice();
+  assert.equal(dev.variant().kind, 'none');
 });

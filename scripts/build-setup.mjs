@@ -6,6 +6,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { assertBuildOutput } from './bundle-layout.mjs';
 import { buildIcon } from './build-icon.mjs';
+import { buildMacHelper } from './build-mac-helper.mjs';
 import { buildVersion } from './version.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -38,17 +39,15 @@ for (const architecture of ['arm64', 'x86_64']) {
   run('/usr/bin/xcrun', ['swift', 'build', '--package-path', root, '--scratch-path', scratch,
     '--disable-sandbox', '--cache-path', path.join(root, '.build', 'cache'),
     '--config-path', path.join(root, '.build', 'config'), '--security-path', path.join(root, '.build', 'security'),
-    '--configuration', configuration, '--arch', architecture]);
+    '--configuration', configuration, '--arch', architecture, '--product', 'AnonNetworkHelperSetup']);
   bins.push(path.join(scratch, `${architecture}-apple-macosx`, configuration));
 }
-for (const [name, destination] of [
-  ['anon-network-helper', path.join(resources, 'anon-network-helper')],
-  ['AnonNetworkHelperSetup', path.join(macOS, 'AnonNetworkHelperSetup')],
-]) {
-  run('/usr/bin/xcrun', ['lipo', '-create', ...bins.map(bin => path.join(bin, name)), '-output', destination]);
-  chmodSync(destination, 0o755);
-  run('/usr/bin/xcrun', ['lipo', destination, '-verify_arch', 'arm64', 'x86_64']);
-}
+buildMacHelper(channel, path.join(resources, 'anon-network-helper'));
+const name = 'AnonNetworkHelperSetup';
+const destination = path.join(macOS, name);
+run('/usr/bin/xcrun', ['lipo', '-create', ...bins.map(bin => path.join(bin, name)), '-output', destination]);
+chmodSync(destination, 0o755);
+run('/usr/bin/xcrun', ['lipo', destination, '-verify_arch', 'arm64', 'x86_64']);
 const { version, build } = buildVersion;
 const sha256 = createHash('sha256').update(readFileSync(path.join(resources, 'anon-network-helper'))).digest('hex');
 writeFileSync(path.join(resources, 'payload.json'), JSON.stringify({ schemaVersion: 1, version, channel, sha256 }, null, 2) + '\n');

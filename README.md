@@ -4,14 +4,20 @@ A minimal, local bridge between the Anon wallet extension and your existing VPN
 app. The wallet can check the VPN's reported connection state and, with your
 separate consent, request a connection using your existing provider settings.
 
-**0.1.5, build 8 · Chrome on macOS 13+**
+**Candidate 0.2.0, build 9 · macOS, Linux and Windows · x86-64 and ARM64**
+
+The Rust host now handles native messaging and provider operations on all three
+platforms. On macOS the installer still uses AppKit. The optional tray app and
+host shim are separate previews. See the [build and test matrix](docs/testing.md).
+
+**Published 0.1.5, build 8 · Chrome on macOS 13+**
 
 The signed, notarized production installer is available from the
 [Network Guard setup page](https://anon.inc/setup/network-guard).
 
-Network Guard is not a VPN or a wallet. It stores no wallet keys or account data,
-has no HTTP server, background daemon, telemetry or automatic updater, and
-installs only for your macOS user without administrator privileges.
+The standalone helper stores no wallet keys or account data. It runs on
+demand, without an HTTP server, background daemon, telemetry or automatic
+updater. The optional tray app serves a local, per-user socket.
 
 **This preview does not block wallet requests or verify browser routing.** A VPN
 reporting “connected” is not proof that browser traffic uses its tunnel. Background
@@ -24,6 +30,12 @@ See the [security boundaries](SECURITY.md) before relying on this tool.
 [Contributing](CONTRIBUTING.md)
 
 ## What it does
+
+The table describes macOS. On [Linux](docs/linux.md) and [Windows](docs/windows.md),
+Mullvad 2026.5 and IVPN 3.15.15 support status and explicit connection requests.
+NordVPN and Proton VPN support opening the provider app only. Provider support
+depends on the operating system, packaging and verified version. The extension
+intersects those limits with the capabilities reported by the helper.
 
 | Provider | Supported preview | Actions and limits |
 | --- | --- | --- |
@@ -59,6 +71,12 @@ connection. Use the provider app to manage that connection.
 For repair, updates and registration conflicts, follow the [setup guide](https://anon.inc/setup/vpn).
 Installation does not grant Chrome permission, change wallet consent or run a VPN.
 
+In a compatible extension, **Share status with Dashboard** permits the Dashboard
+at `https://app.anon.inc` to read a recent connection result and check time.
+This switch starts off. Dashboard has no native host registration, provider
+controls or direct access to the device socket. Sharing and auto-connect
+are separate choices. See [security boundaries](SECURITY.md).
+
 ## Review the implementation
 
 The native helper is a short-lived Chrome native-messaging process. Requests use
@@ -71,9 +89,9 @@ Start with these small review surfaces:
 
 - [Security boundaries and threat model](SECURITY.md)
 - [Wire protocol and provider capabilities](docs/protocol.md)
-- [Native framing and enrollment](Sources/NetworkHelperCore/NativeEnrollment.swift)
-- [Provider execution and redaction](Sources/NetworkHelperCore/MullvadReader.swift)
-- [Provider selection and connection policy](Sources/NetworkHelperCore/ProviderRegistry.swift)
+- [Native entry point](rust/src/bin/helper.rs) and [channel identities](rust/src/build_info.rs)
+- [Protocol dispatch](rust/src/router.rs) and [platform adapters](rust/src/platform)
+- [Optional tray and shim](device/README.md)
 - [User-only install, repair and removal](Sources/NetworkHelperSetupCore/Installer.swift)
 - [Tests and reproducible checks](docs/testing.md)
 - [Source and asset provenance](docs/provenance.md)
@@ -84,13 +102,15 @@ matches it. [Release verification](release/README.md) describes the separate che
 
 ## Build and test
 
-Build tools: macOS, Xcode or Apple's command-line tools, and Node.js 22+. The Swift
-package and Node scripts use system libraries/built-ins, with no third-party
-package installation. These tools are not needed by users of a packaged installer.
+Building on macOS requires Xcode or Apple’s command-line tools, Node.js 22+
+and stable Rust. Cargo uses the checked-in lockfiles. Packaged installers
+run without developer tools.
 
 ```sh
 git clone https://github.com/anondotinc/network-guard.git
 cd network-guard
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+(cd rust && cargo test --locked)
 node scripts/check-source.mjs
 node --test release/tests/*.test.mjs scripts/*.test.mjs
 node scripts/test-native.mjs
@@ -110,7 +130,7 @@ channel currently accepts exactly one extension ID and has a separate host name
 and installation root. See [integration contracts](CONTRACTS.md). A development
 installer does not replace production or foreign registrations.
 
-Linux and Windows builds come from the Rust port in `rust/`, which speaks the
+Linux and Windows builds come from the same Rust host in `rust/`, which speaks the
 same protocol and passes the same [conformance fixtures](conformance/README.md).
 Build and trust details: [Linux](docs/linux.md), [Windows](docs/windows.md).
 
@@ -124,15 +144,15 @@ One command builds and installs the development channel for your macOS user:
 host `inc.anon.network_helper.dev`, for the development extension only.
 
 ```sh
-node scripts/dev.mjs install                    # the Swift helper (default variant)
-node scripts/dev.mjs install --variant device   # the Device Guard app, bridging to that helper
-node scripts/dev.mjs install --variant swift    # switch back: stops the app, restores the helper's registration
+node scripts/dev.mjs install                    # the standalone Rust helper (default)
+node scripts/dev.mjs install --variant device   # the Device Guard app, with its embedded helper
+node scripts/dev.mjs install --variant helper    # switch back: stops the app, restores the helper's registration
 node scripts/dev.mjs status                     # active variant, versions, whether the app answers
 node scripts/dev.mjs rollback                   # the previous helper version, or the previous app build
 node scripts/dev.mjs uninstall                  # removes the app, and the helper if dev.mjs installed it
 ```
 
-- **`swift`** builds the development Setup app and installs its helper with the
+- **`helper`** (legacy CLI alias and state key `swift`) builds the development Setup app and installs its helper with the
   same installer as the Setup window, without the window. It keeps earlier
   versions for `rollback`. Then it runs a real v8 `describe` against the
   registered host path.
@@ -140,11 +160,11 @@ node scripts/dev.mjs uninstall                  # removes the app, and the helpe
   as `~/Applications/Anon Network Guard Dev.app`. It signs ad hoc unless
   `SIGN_IDENTITY` is set. It saves the helper's host manifest, points the host
   at the app's shim, and registers the app's LaunchAgent login item. Then it
-  starts the app with v9 `openApp`. The app answers v1–v8 through the installed
-  helper, so this variant installs the helper first if it is missing. It keeps
+  starts the app with v9 `openApp`. The app answers v1–v8 through its own
+  signed Rust helper. A pre-0.2.0 bundle may require the standalone install. It keeps
   up to three earlier app builds for `rollback`, one copy of each; reinstalling
   the build that is already installed saves nothing.
-- **Switching back to `swift`** turns the app's login item off, whether this
+- **Switching back to `helper`** turns the app's login item off, whether this
   script or the app's tray menu turned it on. A device install that switched
   the host but could not start or verify the app switches back the same way,
   and says so. If start at login can't be turned on, the install says why and
@@ -163,14 +183,14 @@ node scripts/dev.mjs uninstall                  # removes the app, and the helpe
   sends only `describe` and `appStatus`, never a provider operation.
 
 To try the device variant end to end without touching your own install, use a
-temporary home. The Chromium harness uses a key-pinned test extension in a
-temporary profile (it needs Playwright):
+temporary home. The following checks exercise the app, the shim and the
+standalone installer with no provider operations or login registration.
 
 ```sh
 DEV_HOME="$(mktemp -d)"
-node scripts/dev.mjs install --variant device --home "$DEV_HOME"
-PLAYWRIGHT_MODULE=/path/to/node_modules/playwright node device/test/native-e2e.mjs --home "$DEV_HOME" --headless
-node scripts/dev.mjs install --variant swift --home "$DEV_HOME"
+ANON_GUARD_NO_TRAY=1 node scripts/dev.mjs install --variant device --no-login-item --home "$DEV_HOME"
+node scripts/dev.mjs status --home "$DEV_HOME"
+node scripts/dev.mjs install --variant helper --home "$DEV_HOME"
 node scripts/dev.mjs uninstall --home "$DEV_HOME"
 ```
 
@@ -181,8 +201,8 @@ version/build source. Bump the semantic version for user-visible changes and the
 build integer for each new installer candidate. See [changes](CHANGELOG.md).
 The maintained branch is `master`; release tags identify approved immutable builds.
 
-- `Sources/`, `Tests/`, `scripts/`: helper, setup app and local verification.
-- `rust/`: the Linux and Windows helper and setup program.
+- `Sources/`, `Tests/`, `scripts/`: macOS setup app, reference tests and local verification.
+- `rust/`: the native host for all platforms and Linux and Windows setup programs.
 - `device/`: the Device Guard app and its Chrome host shim (bridge mode, v9).
 - `spikes/device-guard/`: the M0 spike and its platform findings, kept as history.
 - `conformance/`: wire fixtures every helper must pass.

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Builds the universal (arm64 + x86_64) Device Guard app bundle (device/):
 //   dist/device/<channel>/<App name>.app
-// Both Rust targets are built for macOS 13 and joined with lipo. Signed inside out (the nested host shim with its own identifier, then the
+// Both Rust targets are built for macOS 13 and joined with lipo. Signed inside out (the embedded Rust helper and shim with individual identifiers, then the
 // bundle; never --deep), ad hoc unless SIGN_IDENTITY names a "Developer ID
 // Application: …" identity. Nothing is installed, registered or started.
 //
@@ -12,6 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildIcon } from './build-icon.mjs';
 import { agentPlist, assertBundleLayout, identity, infoPlist, minimumSystemVersion, missingRustTargets, rustTargets } from './device-bundle.mjs';
+import { buildMacHelper } from './build-mac-helper.mjs';
 import { buildVersion } from './version.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -60,12 +61,15 @@ export function buildDevice({ channel, out = path.join(root, 'dist', 'device', c
     chmodSync(destination, 0o755);
     run('/usr/bin/xcrun', ['lipo', destination, '-verify_arch', 'arm64', 'x86_64']);
   }
+  const helper = path.join(contents, 'MacOS', 'anon-network-helper');
+  buildMacHelper(channel, helper);
   copyFileSync(path.join(root, 'LICENSE'), path.join(contents, 'Resources/LICENSE'));
   copyFileSync(path.join(root, 'assets/LICENSE'), path.join(contents, 'Resources/BrandAssets-LICENSE'));
   buildIcon(root, path.join(contents, 'Resources/AnonNetworkGuard.icns'));
 
   const identityArgs = signIdentity ? ['--timestamp', '--sign', signIdentity] : ['--sign', '-'];
   const sign = (...args) => run('/usr/bin/codesign', ['--force', '--options', 'runtime', ...identityArgs, ...args]);
+  sign('--identifier', id.bundleId + '.helper', helper);
   sign('--identifier', id.shimIdentifier, path.join(contents, 'MacOS/anon-guard-host'));
   sign(bundle);
   run('/usr/bin/codesign', ['--verify', '--strict', '--deep', bundle]);

@@ -218,8 +218,10 @@ fn malformed_replies_match_the_compiled_helper_byte_for_byte() {
     use guard_device::route::{route, Route};
     use std::io::Write;
     use std::process::{Command, Stdio};
-    let Some(helper) = std::env::var_os("NETWORK_GUARD_SWIFT_HELPER") else {
-        eprintln!("skipped: set NETWORK_GUARD_SWIFT_HELPER to a compiled helper of this channel");
+    let rust = std::env::var_os("NETWORK_GUARD_RUST_HELPER");
+    let strict = rust.is_some();
+    let Some(helper) = rust.or_else(|| std::env::var_os("NETWORK_GUARD_SWIFT_HELPER")) else {
+        eprintln!("skipped: set NETWORK_GUARD_RUST_HELPER or NETWORK_GUARD_SWIFT_HELPER for this channel");
         return;
     };
     /// The router's bytes exactly, or a fixture's `helperResponse` as parsed JSON.
@@ -236,7 +238,9 @@ fn malformed_replies_match_the_compiled_helper_byte_for_byte() {
             let name = case["name"].as_str().unwrap().to_string();
             if let Some(response) = case.get("helperResponse") {
                 pinned += 1;
-                frames.push((name, frame, Expect::Json(tokens(response))));
+                // Rust rejects Foundation-only JSON and duplicate keys before dispatch.
+                let expected = if strict { json!({"v":1,"ok":false,"error":"invalidRequest"}) } else { tokens(response) };
+                frames.push((name, frame, Expect::Json(expected)));
                 continue;
             }
             let v9 = network_guard::wire::object(&frame).and_then(|o| network_guard::wire::int(o.get("v"))) == Some(9);

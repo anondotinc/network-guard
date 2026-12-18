@@ -44,6 +44,14 @@ jobs:
         run: |
           cargo test --locked --features development
           cargo test --locked
+      - name: Rust helper checks for macOS
+        working-directory: rust
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          cargo test --locked --features development
       - name: Universal setup builds and static wire checks
         run: |
           node scripts/build-setup.mjs --channel production
@@ -52,7 +60,7 @@ jobs:
           node scripts/test-wire.mjs --channel development
       - name: Device Guard shim replies match the compiled development helper byte for byte
         working-directory: device
-        run: NETWORK_GUARD_SWIFT_HELPER="$GITHUB_WORKSPACE/dist/development/Anon Network Guard Setup.app/Contents/Resources/anon-network-helper" cargo test --locked --features development --test conformance
+        run: NETWORK_GUARD_RUST_HELPER="$GITHUB_WORKSPACE/dist/development/Anon Network Guard Setup.app/Contents/Resources/anon-network-helper" cargo test --locked --features development --test conformance
       - name: Verify tracked source is unchanged
         run: git diff --exit-code
 
@@ -84,7 +92,7 @@ jobs:
             echo "== $app"
             bundle_id=$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")
             [ "$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist")" = "13.0" ] || fail "$app: LSMinimumSystemVersion is not 13.0"
-            for name in anon-guard anon-guard-host; do
+            for name in anon-guard anon-guard-host anon-network-helper; do
               binary="$app/Contents/MacOS/$name"
               archs=$(lipo -archs "$binary" | tr ' ' '\n' | sort | paste -sd' ' -)
               echo "$name: $archs"
@@ -96,8 +104,19 @@ jobs:
             done
             codesign --verify --strict --deep "$app"
             [ "$(codesign -dv "$app" 2>&1 | sed -n 's/^Identifier=//p')" = "$bundle_id" ] || fail "$app: wrong signing identifier"
+            [ "$(codesign -dv "$app/Contents/MacOS/anon-network-helper" 2>&1 | sed -n 's/^Identifier=//p')" = "$bundle_id.helper" ] || fail "$app: wrong helper identifier"
             [ "$(codesign -dv "$app/Contents/MacOS/anon-guard-host" 2>&1 | sed -n 's/^Identifier=//p')" = "$bundle_id.host" ] || fail "$app: the shim lost its own signing identifier"
           done
+      - name: Isolated macOS app install, switch back to standalone and uninstall
+        env:
+          ANON_GUARD_NO_TRAY: '1'
+        run: |
+          set -euo pipefail
+          node scripts/build-setup.mjs --channel development
+          home=$(mktemp -d)
+          trap 'node scripts/dev.mjs uninstall --home "$home"' EXIT
+          node scripts/dev.mjs install --variant device --no-login-item --home "$home" --from "dist/device/development/Anon Network Guard Dev.app"
+          node scripts/dev.mjs install --variant helper --home "$home" --from dist/development
       - name: Run the built binaries (arm64 always, x86_64 where Rosetta is present)
         run: |
           set -euo pipefail
@@ -159,7 +178,7 @@ jobs:
       - name: Static builds with wire and setup checks
         run: |
           node scripts/build-linux.mjs --channel production
-          node scripts/build-linux.mjs --channel development
+          node scripts/build-linux.mjs --channel development --with-device
       - name: Linux release packaging (GNU tar)
         run: |
           node --test release/tests/linux.test.mjs
@@ -212,7 +231,7 @@ jobs:
           NETWORK_GUARD_SETUP_SMOKE: '1'
         run: |
           node scripts/build-windows.mjs --channel production
-          node scripts/build-windows.mjs --channel development
+          node scripts/build-windows.mjs --channel development --with-device
       - name: Windows release packaging
         shell: bash
         run: |
