@@ -107,7 +107,7 @@ impl Drop for LaunchDispatched {
 /// start-at-login state. Keeps one app connection for a long-lived port.
 pub struct LiveHost {
     origin: String,
-    conn: Option<interprocess::local_socket::Stream>,
+    conn: Option<crate::ipc::Client>,
     /// The launch thread's own host: its launch is not "another" one.
     launcher: bool,
 }
