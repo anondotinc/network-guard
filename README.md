@@ -4,7 +4,13 @@ A minimal, local bridge between the Anon wallet extension and your existing VPN
 app. The wallet can check the VPN's reported connection state and, with your
 separate consent, request a connection using your existing provider settings.
 
-**Candidate 0.2.0, build 9 · macOS, Linux and Windows · x86-64 and ARM64**
+**Published 0.2.0, build 9 · Linux x86-64 and ARM64**
+
+Choose the [Linux archive](https://github.com/anondotinc/network-guard/releases/tag/v0.2.0-9)
+for your processor, verify its SHA-256 and follow the [Linux instructions](docs/linux.md).
+The signed downloads catalog authenticates the archive hashes.
+
+**Candidate 0.2.0, build 10 · macOS and Windows**
 
 The Rust host now handles native messaging and provider operations on all three
 platforms. On macOS the installer still uses AppKit. The optional tray app and
