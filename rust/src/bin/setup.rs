@@ -85,7 +85,8 @@ fn main() -> ExitCode {
 #[cfg(windows)]
 fn menu() -> ExitCode {
     println!();
-    run_command("check");
+    // The check is informational. Keep repair available when it fails.
+    let _ = run_command("check");
     println!("\n1  Install or update\n2  Repair this version\n3  Uninstall\nEnter  Close");
     let read = || {
         let mut choice = String::new();
