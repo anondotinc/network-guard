@@ -238,6 +238,7 @@ jobs:
           node --test release/tests/windows.test.mjs
           version=$(node --input-type=module -e "import { buildVersion } from './scripts/version.mjs'; console.log(buildVersion.version)")
           build=$(node --input-type=module -e "import { buildVersion } from './scripts/version.mjs'; console.log(buildVersion.build)")
+          node scripts/sign-windows.mjs --folder dist/windows/production/anon-network-guard-"$version"-windows-*
           node release/cli.mjs package-windows --folder dist/windows/production/anon-network-guard-"$version"-windows-* --version "$version" --build-id "$build" --out dist/windows/package
       - name: Verify tracked source is unchanged
         shell: bash

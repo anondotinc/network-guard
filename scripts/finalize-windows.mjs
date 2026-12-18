@@ -44,9 +44,8 @@ function compareBuild(before, signed) {
   assert.ok(normalized.equals(padded), 'Signing changed the executable');
 }
 
-export function finalizeWindows({ folder, signed, out, signerSubject }, execute = run) {
+export function readProductionBuild(folder) {
   const original = readFolder(folder, WINDOWS_FILES);
-  const binaries = readFolder(signed, executables);
   const payload = JSON.parse(original['payload.json']);
   assert.deepEqual(payload, {
     schemaVersion: 1, version: buildVersion.version, channel: 'production', sha256: sha256(original[helper]),
@@ -54,6 +53,18 @@ export function finalizeWindows({ folder, signed, out, signerSubject }, execute 
   const architecture = inspectPe(original[helper]);
   for (const name of executables) {
     assert.equal(inspectPe(original[name]), architecture, 'Mixed architectures');
+    const offset = original[name].readUInt32LE(0x3c) + 24;
+    assert.equal(original[name].readUInt16LE(offset), 0x20b, 'Expected PE32+');
+    assert.ok(original[name].readUInt32LE(offset + 108) >= 5, 'Missing certificate directory');
+    assert.equal(original[name].readBigUInt64LE(offset + 144), 0n, 'Expected unsigned production files');
+  }
+  return { original, payload, architecture };
+}
+
+export function finalizeWindows({ folder, signed, out, signerSubject }, execute = run) {
+  const { original, payload, architecture } = readProductionBuild(folder);
+  const binaries = readFolder(signed, executables);
+  for (const name of executables) {
     compareBuild(original[name], binaries[name]);
     const path = resolve(signed, name);
     inspectAuthenticode(execute('osslsigncode', ['verify', '-in', path]), signerSubject);
