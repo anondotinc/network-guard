@@ -34,8 +34,6 @@ development = ["anon-network-guard/development"]
 # helper, so the shim's error envelopes match conformance/router.json exactly.
 anon-network-guard = { path = "../rust" }
 serde_json = "1"
-# Already serde_json's; used directly to see repeated keys that serde_json's map drops.
-serde = "1"
 interprocess = "2.4"
 
 [target.'cfg(unix)'.dependencies]
@@ -54,12 +52,16 @@ objc2-service-management = { version = "0.3", features = ["SMAppService"] }
 ksni = { version = "0.3", features = ["blocking"] }
 
 [target.'cfg(windows)'.dependencies]
+# Same UTF-16 types used by interprocess for security descriptors.
+widestring = "1"
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
   "Win32_Security",
+  "Win32_Security_Authorization",
   "Win32_System_Console",
   "Win32_System_JobObjects",
   "Win32_System_Registry",
+  "Win32_System_SystemServices",
   "Win32_System_Threading",
 ] }
 

@@ -12,15 +12,12 @@
 //! shim and the bridge leave those to the installed helper: they are never v9,
 //! never reused from the cache, and relayed whenever the app can be reached.
 use std::cell::Cell;
-use std::collections::HashSet;
-use std::fmt;
 
 use network_guard::build_info;
 use network_guard::error::{HelperError, Result};
 use network_guard::provider::{Adapter, Adapters, LegacyControl, Provider, Snapshot};
 use network_guard::router::{LockGuard, Router};
 use network_guard::wire::{self, response};
-use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde_json::{json, Map, Value};
 
 pub const V9: i64 = 9;
@@ -128,38 +125,9 @@ fn v9(payload: &[u8]) -> Option<Route> {
 /// matter: every router rejects a request with one, whatever it holds.
 pub fn ambiguous(payload: &[u8]) -> bool {
     match serde_json::from_slice::<Value>(payload) {
-        Ok(Value::Object(_)) => !matches!(serde_json::from_slice::<UniqueKeys>(payload), Ok(UniqueKeys(true))),
+        Ok(Value::Object(_)) => !wire::has_unique_keys(payload),
         Ok(_) => false,
         Err(_) => true,
-    }
-}
-
-/// A JSON object, and whether each of its keys appears once.
-struct UniqueKeys(bool);
-
-impl<'de> Deserialize<'de> for UniqueKeys {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        deserializer.deserialize_map(UniqueKeysVisitor)
-    }
-}
-
-struct UniqueKeysVisitor;
-
-impl<'de> Visitor<'de> for UniqueKeysVisitor {
-    type Value = UniqueKeys;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-        formatter.write_str("a JSON object")
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<UniqueKeys, A::Error> {
-        let mut keys = HashSet::new();
-        let mut unique = true;
-        while let Some(key) = map.next_key::<String>()? {
-            map.next_value::<IgnoredAny>()?;
-            unique &= keys.insert(key);
-        }
-        Ok(UniqueKeys(unique))
     }
 }
 

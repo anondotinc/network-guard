@@ -17,6 +17,9 @@ use serde_json::{json, Value};
 
 use crate::VERSION;
 
+#[cfg(windows)]
+mod windows;
+
 pub const IPC_VERSION: u64 = 1;
 /// Wallet frames are at most 4 KiB; the CLI's status reply is small too.
 pub const MAX_FRAME: usize = 64 * 1024;
@@ -171,7 +174,9 @@ pub fn bind() -> Result<Bound, BindError> {
 /// On Windows the first pipe instance is the lock: a second create fails while it lives.
 #[cfg(windows)]
 pub fn bind() -> Result<Bound, BindError> {
-    match ListenerOptions::new().name(socket_name()?).create_sync() {
+    use interprocess::os::windows::local_socket::ListenerOptionsExt;
+    let options = ListenerOptions::new().name(socket_name()?).security_descriptor(windows::private_descriptor()?);
+    match options.create_sync() {
         Ok(listener) => Ok(Bound { listener }),
         Err(e) if e.kind() == io::ErrorKind::AddrInUse || e.kind() == io::ErrorKind::PermissionDenied => Err(BindError::AlreadyRunning),
         Err(e) => Err(e.into()),
@@ -191,9 +196,7 @@ pub fn check_peer(conn: &Stream) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-pub fn check_peer(_: &Stream) -> io::Result<()> {
-    Ok(())
-}
+pub use windows::check_peer;
 
 /// Why `connect` found no app to talk to.
 #[derive(Debug)]
